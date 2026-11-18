@@ -6,6 +6,7 @@ Para operar el sistema, usar el [índice de guías actuales](../README.md).
 
 | Documento | Alcance |
 | --- | --- |
+| [Diagnósticos del pack](VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md) | Compilación y pruebas locales del envío, consulta, descarga y retención. Despliegue y piloto pendientes. |
 | [Desfase del MSI de Chrome](VERIFICACION-CHROME-PACK-2026-10-14.md) | Evidencia del hash WinGet distinto y corrección local acotada. Instalación integral y publicación pendientes. |
 | [Retención del asistente](VERIFICACION-RETENCION-ASISTENTE-2026-10-13.md) | Cinco versiones en total, activa/anterior protegidas y componentes sin referencias retirados. Validación local; aplicación en la VPS pendiente de despliegue. |
 | [Preparación 1.5.11](VERIFICACION-ASISTENTE-1.5.11.md) | Aviso de reinicio corregido, auditoría real de solo lectura y 621 pruebas Release superadas. Online/Completo locales validados; candidata de producción publicada el 13 de octubre. Activación y prueba de instalación limpia sin confirmar. |

@@ -54,13 +54,8 @@ internal static class Program
         Console.CancelKeyPress += cancel;
         try
         {
-            using var http = Coordinator.CreateHttp();
-            if (request.Pack)
-            {
-                var catalog = await new EquipmentCatalogClient(http, Payload.Configuration).Load(cancellation.Token);
-                request = request with { CatalogRevision = catalog.Revision, Applications = catalog.Applications.Where(a => a.SelectedByDefault).Select(a => new EquipmentSelection(a.Id, a.PinnedVersion)).ToList() };
-            }
-            var result = await Coordinator.Run(request, e => log.WriteLine($"{DateTime.UtcNow:O} {EquipmentDiagnostics.FormatEvent(e)}"), cancellation.Token);
+            var result = await Coordinator.RunCore(request, e => log.WriteLine($"{DateTime.UtcNow:O} {EquipmentDiagnostics.FormatEvent(e)}"),
+                cancellation.Token, selectDefaults: true);
             if (result.KioskVerified)
             {
                 try { await KioskPayload.RegisterAutostart(); }

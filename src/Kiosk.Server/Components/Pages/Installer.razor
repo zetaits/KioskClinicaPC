@@ -6,6 +6,7 @@
 
 <div class="setup-page">
     <h2>Instalador de equipos</h2>
+    <p><a href="/instalador/diagnosticos">Diagnósticos del pack</a></p>
     <EquipmentInstallerSection State="Setup!" OnRetry="RetrySetupAsync" />
     <DeploymentInstallerSection State="Deployment!" OnRetry="RetryDeploymentAsync" />
     @if (Setup is { Status: InstallerSectionStatus.Ready, Data: { } data })

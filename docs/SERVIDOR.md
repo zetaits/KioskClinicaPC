@@ -43,7 +43,7 @@ bajo). Todas las claves cuelgan de la sección `Kiosk`:
 | Clave | Env var | Para qué | Por defecto |
 |---|---|---|---|
 | `ApiKey` | `Kiosk__ApiKey` | Protege las API de flota y contenido mediante `X-Api-Key`. Setup, publicación y despliegue tienen credenciales independientes. Es obligatoria fuera de Development. | vacía solo en Development |
-| `InitialSetupKey` | `Kiosk__InitialSetupKey` | Clave de 64 hex separada y limitada al catálogo/descarga del pack durante la instalación inicial. Vacía deshabilita esa función. | vacía |
+| `InitialSetupKey` | `Kiosk__InitialSetupKey` | Clave de 64 hex separada para catálogo, descarga y envío de diagnósticos del asistente. Vacía deshabilita esas funciones. | vacía |
 | `PanelInitialPassword` | `Kiosk__PanelInitialPassword` | Contraseña del panel que se hashea al crear `panel.json`. Mínimo 12 caracteres; después puede quitarse del entorno. | sin valor; el primer arranque falla de forma segura |
 | `DataDir` | `Kiosk__DataDir` | Carpeta de los JSON de datos. | `data/` bajo el ContentRoot |
 | `AssetsDir` | `Kiosk__AssetsDir` | Carpeta de la biblioteca de imágenes. | `assets/` bajo el ContentRoot |
@@ -166,6 +166,8 @@ extraíble por diseño; la clave limitada del asistente del pack es independient
 
 | `POST /api/releases/setup/v3` | `X-Release-Publish-Key` | Importa manifiesto esquema 3, ambos asistentes y componentes como candidata, sin activarla. |
 | `GET /api/setup/v3/components/{kind}/{sha256}` | `X-Setup-Key` | Componentes publicados, inmutables, con ETag y Range. |
+| `PUT /api/setup/v3/diagnostics/{runId}` | `X-Setup-Key` | Recepción de un diagnóstico del pack de hasta 1 MiB. Un informe idéntico con el mismo identificador se confirma sin duplicarlo. |
+| `GET /panel/setup/diagnostics/{runId}/download` | Cookie del panel | Descarga el diagnóstico en texto. |
 | `POST /panel/setup/activate` | cookie + antiforgery | Verifica y activa/restaura una candidata v3. |
 | `POST /api/maintenance/{id}/status` | API key + token de mantenimiento | Resultado verificado de una autodesinstalación de Kiosk. |
 | `POST /panel/installers/upload` | cookie + antiforgery | Añade un instalador compatible al catálogo privado de la flota. |

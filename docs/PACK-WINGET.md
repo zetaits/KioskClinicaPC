@@ -53,7 +53,10 @@ específica. Un segundo fallo queda pendiente de revisión con su código.
 Los límites, preparación de WinGet y reanudación están en la
 [política del asistente](ASISTENTE-EQUIPOS.md#aplicaciones-y-reanudación).
 
-El pack por sí solo no registra equipos ni envía estados o logs al panel.
+El asistente envía un diagnóstico técnico por ejecución del pack. Se consulta
+en **Instalador → Diagnósticos del pack**, independientemente del registro de
+equipos de la flota. El [asistente de equipos](ASISTENTE-EQUIPOS.md#estado-y-diagnósticos)
+documenta el contenido y el reenvío.
 Si se instala Kiosk, su cliente y servicios mantienen el funcionamiento habitual
 de la flota.
 

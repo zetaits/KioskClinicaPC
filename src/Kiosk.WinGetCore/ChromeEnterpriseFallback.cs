@@ -6,6 +6,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Kiosk.InstallerCore;
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
@@ -22,8 +23,15 @@ internal static class ChromeEnterpriseFallback
         => wingetId.Equals("Google.Chrome", StringComparison.OrdinalIgnoreCase) &&
            status == Microsoft.Management.Deployment.InstallResultStatus.DownloadError && extendedCode == HashMismatch;
 
-    internal static async Task<PackNativeResult> Install(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct)
+    internal static async Task<PackNativeResult> Install(PackItemResult item, string log, Action<PackProgress> progress,
+        CancellationToken ct, Action<PackDiagnosticEvent>? report = null)
     {
+        long started = Stopwatch.GetTimestamp();
+        string stage = "Download";
+        int? httpStatus = null;
+        uint? installerCode = null;
+        string status = "Failed";
+        string? validatedVersion = null;
         string file = log + ".chrome-enterprise.msi";
         bool nativeStarted = false;
         bool uncertain = false;
@@ -31,6 +39,7 @@ internal static class ChromeEnterpriseFallback
         {
             progress(new(PackItemPhase.Downloading, "Descargando Chrome Enterprise desde Google…"));
             using var response = await Http.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            httpStatus = (int)response.StatusCode;
             response.EnsureSuccessStatusCode();
             if (response.RequestMessage?.RequestUri is not { Scheme: "https" } finalUri ||
                 !finalUri.Host.Equals("dl.google.com", StringComparison.OrdinalIgnoreCase))
@@ -53,8 +62,10 @@ internal static class ChromeEnterpriseFallback
                 }
             }
             ct.ThrowIfCancellationRequested();
+            stage = "Validation";
             progress(new(PackItemPhase.PostInstall, "Verificando firma y versión de Chrome…"));
             string version = Validate(file, item.Application.PinnedVersion);
+            validatedVersion = PackDiagnosticReport.SafeVersion(version);
             if (!string.IsNullOrEmpty(log))
             {
                 try
@@ -68,6 +79,7 @@ internal static class ChromeEnterpriseFallback
                 { /* Diagnostics do not decide whether a validated installer can run. */ }
             }
             ct.ThrowIfCancellationRequested();
+            stage = "NativeInstall";
             progress(new(PackItemPhase.Installing, "Instalando Chrome Enterprise…"));
             var start = new ProcessStartInfo("msiexec.exe") { UseShellExecute = false, CreateNoWindow = true };
             foreach (string arg in new[] { "/i", file, "/qn", "/norestart", "/l*v", log + ".chrome-msi.log" })
@@ -82,24 +94,37 @@ internal static class ChromeEnterpriseFallback
                 return new(PackNativeDisposition.Uncertain, "Chrome puede seguir instalándose; revisa el equipo antes de reintentar.");
             }
             int exit = process.ExitCode;
+            installerCode = unchecked((uint)exit);
             if (ct.IsCancellationRequested && exit is not (0 or 3010 or 1641))
+            {
+                status = "Uncertain";
                 return new(PackNativeDisposition.Uncertain, "Se canceló mientras Chrome se instalaba; revisa el equipo antes de reintentar.");
+            }
             bool reboot = WinGetRebootStatus.Required(false, unchecked((uint)exit), WinGetRebootStatus.ReadSystemPending());
+            status = exit is 0 or 3010 or 1641 ? "Succeeded" : "Failed";
             return exit is 0 or 3010 or 1641
                 ? new(PackNativeDisposition.Succeeded, "Chrome Enterprise instalado; comprobando versión y ámbito.", reboot)
                 : new(PackNativeDisposition.Failed, $"El MSI oficial de Chrome terminó con código {exit}.", reboot);
         }
         catch (OperationCanceledException) when (!nativeStarted)
-        { return new(PackNativeDisposition.Failed, "Se canceló la descarga de Chrome."); }
+        { status = "Cancelled"; return new(PackNativeDisposition.Failed, "Se canceló la descarga de Chrome."); }
         catch (Exception ex) when (!nativeStarted)
-        { return new(PackNativeDisposition.Failed, ex is InvalidDataException ? ex.Message : "No se pudo descargar o verificar el MSI oficial de Chrome."); }
-        catch (Exception)
         {
+            report?.Invoke(PackDiagnosticEvent.Error(stage, ex, item.Application.WingetId));
+            return new(PackNativeDisposition.Failed, ex is InvalidDataException ? ex.Message : "No se pudo descargar o verificar el MSI oficial de Chrome.");
+        }
+        catch (Exception ex)
+        {
+            report?.Invoke(PackDiagnosticEvent.Error(stage, ex, item.Application.WingetId));
             uncertain = true;
             return new(PackNativeDisposition.Uncertain, "Se perdió el resultado del MSI de Chrome; revisa el equipo antes de reintentar.");
         }
         finally
         {
+            report?.Invoke(new(DateTimeOffset.UtcNow, PackDiagnosticKind.ChromeFallback, uncertain ? "Uncertain" : status,
+                item.Application.WingetId, PackDiagnosticReport.SafeVersion(item.Application.PinnedVersion), validatedVersion,
+                stage, InstallerCode: installerCode, HttpStatus: httpStatus,
+                DurationMs: (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds));
             if (!uncertain)
             {
                 try { File.Delete(file); }

@@ -108,6 +108,8 @@ builder.Services.AddSingleton(new InitialSetupSessionStore(dataDir));
 builder.Services.AddSingleton(sp => new SetupReleaseStore(setupDir, sp.GetRequiredService<ILogger<SetupReleaseStore>>()));
 builder.Services.AddHostedService<SetupReleaseRetentionService>();
 builder.Services.AddSingleton(new PackCatalogStore(dataDir));
+builder.Services.AddSingleton(new PackDiagnosticStore(dataDir, TimeProvider.System));
+builder.Services.AddHostedService<PackDiagnosticRetention>();
 builder.Services.AddSingleton(new DeploymentStore(dataDir));
 builder.Services.AddSingleton(sp => new DeploymentReleaseStore(setupDir, sp.GetRequiredService<ILogger<DeploymentReleaseStore>>()));
 builder.Services.AddScoped<IInstallerPageQuery, InstallerPageQuery>();
@@ -128,6 +130,9 @@ builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddAuthorization();
+builder.Services.AddRateLimiter(options => options.AddPolicy("pack-diagnostics", context =>
+    RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
 builder.Services.AddRateLimiter(options => options.AddPolicy("deployment-enrollment", context =>
     RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
@@ -747,6 +752,7 @@ app.MapHub<SyncHub>("/hub/sync");
 app.MapHub<FleetHub>("/hub/fleet");
 
 // Panel Blazor Server. Las páginas [Authorize] exigen la cookie; el resto redirige a /login.
+app.MapPackDiagnostics();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 
 app.Run();

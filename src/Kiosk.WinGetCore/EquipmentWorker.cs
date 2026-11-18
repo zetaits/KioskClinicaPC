@@ -14,6 +14,11 @@ internal static class EquipmentWorker
     {
         lock (OutputGate) Console.WriteLine(JsonSerializer.Serialize(value, Json));
     }
+    private static void EmitDiagnostic(PackDiagnosticEvent entry)
+    {
+        try { Emit(new("pack-diagnostic", "", Diagnostic: entry)); }
+        catch (IOException) { }
+    }
     public static async Task<int> Run()
     {
         using var cancel = new CancellationTokenSource();
@@ -44,12 +49,12 @@ internal static class EquipmentWorker
                 catch (IOException) { }
                 finally { cancel.Cancel(); proceed.TrySetResult(false); }
             });
-            var timings = new SetupTimingLog(Path.Combine(logs, "timings.jsonl"));
+            var timings = new SetupTimingLog(Path.Combine(logs, "timings.jsonl"), EmitDiagnostic);
             var engine = await Bootstrap.CreateEngine(message => Emit(new("phase", message)), cancel.Token, timings);
             if (start.Snapshot.Definition is not null)
             {
                 Emit(new("phase", "Actualizando el catÃ¡logo oficial WinGet y resolviendo versiones compatiblesâ€¦"));
-                await engine.PrepareLatest(cancel.Token);
+                await timings.Measure(SetupPhase.CatalogRefresh, null, () => engine.PrepareLatest(cancel.Token));
             }
             bool ready = false;
             bool complete = await timings.Measure(SetupPhase.PackTotal, null, () => PackExecution.Run(run, engine, logs,
@@ -64,6 +69,7 @@ internal static class EquipmentWorker
         }
         catch (Exception ex)
         {
+            EmitDiagnostic(PackDiagnosticEvent.Error("PackWorker", ex));
             // Diagnostics deliberately exclude exception text/stack and request data.
             Console.Error.WriteLine($"Pack worker: {ex.GetType().Name}; HRESULT {ex.HResult:X8}");
             Emit(new("result", ex is NativeStateException ? ex.Message : ex is IOException ? "Otra instalaciÃ³n puede estar activa. Revisa los diagnÃ³sticos." : "No se pudo completar el trabajador WinGet.", ExitCode: ex is OperationCanceledException ? 2 : 1));

@@ -1,0 +1,91 @@
+@page "/instalador/diagnosticos"
+@attribute [Authorize]
+@using KioskClinicaPC.Equipment
+@inject PackDiagnosticStore Store
+
+<div class="setup-page">
+    <p><a href="/instalador">Volver a Instalador</a></p>
+    <h2>Diagnósticos del pack</h2>
+    <form method="get" action="/instalador/diagnosticos">
+        <label for="pack-diagnostic-app">Aplicación (ID WinGet)</label>
+        <input id="pack-diagnostic-app" name="app" value="@ApplicationFilter" maxlength="128" />
+        <label for="pack-diagnostic-version">Versión del asistente</label>
+        <input id="pack-diagnostic-version" name="version" value="@VersionFilter" maxlength="128" />
+        <label for="pack-diagnostic-outcome">Resultado</label>
+        <select id="pack-diagnostic-outcome" name="result">
+            <option value="">Todos</option>
+            @foreach (var outcome in Enum.GetValues<PackDiagnosticOutcome>())
+            {
+                <option value="@outcome" selected="@(ResultFilter == outcome.ToString())">@PackDiagnosticStore.OutcomeLabel(outcome)</option>
+            }
+        </select>
+        <button type="submit">Filtrar</button>
+        <a href="/instalador/diagnosticos">Quitar filtros</a>
+    </form>
+
+    @if (Selected is { } report)
+    {
+        <h3>Registro de la ejecución @report.Run.Id.ToString("N")</h3>
+        <p><a href="@DownloadUrl(report.Run.Id)">Descargar registro (.txt)</a></p>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere">@PackDiagnosticStore.Render(report)</pre>
+    }
+    else if (RunFilter is not null)
+    {
+        <p>El registro solicitado no está disponible.</p>
+    }
+
+    @if (Reports.Length == 0)
+    {
+        <p>No hay diagnósticos que coincidan con la búsqueda.</p>
+    }
+    else
+    {
+        <h3>Ejecuciones recientes</h3>
+        <div style="overflow-x:auto">
+            <table>
+                <thead>
+                    <tr><th scope="col">Inicio (UTC)</th><th scope="col">Asistente</th><th scope="col">Resultado</th><th scope="col">Registro</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var entry in Reports)
+                    {
+                        <tr>
+                            <td>@entry.Run.StartedAtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                            <td>@entry.Run.AssistantVersion</td>
+                            <td>@PackDiagnosticStore.OutcomeLabel(entry.Outcome)</td>
+                            <td><a href="@DetailsUrl(entry.Run.Id)" aria-label="@($"Abrir registro de {entry.Run.StartedAtUtc.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC")">Abrir</a></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "app")] public string? ApplicationFilter { get; set; }
+    [SupplyParameterFromQuery(Name = "version")] public string? VersionFilter { get; set; }
+    [SupplyParameterFromQuery(Name = "result")] public string? ResultFilter { get; set; }
+    [SupplyParameterFromQuery(Name = "run")] public string? RunFilter { get; set; }
+
+    private PackDiagnosticReport? Selected { get; set; }
+    private PackDiagnosticSummary[] Reports { get; set; } = [];
+
+    protected override void OnParametersSet()
+    {
+        Selected = Guid.TryParseExact(RunFilter, "N", out var id) ? Store.Read(id) : null;
+        string application = ApplicationFilter?.Trim() ?? "";
+        string version = VersionFilter?.Trim() ?? "";
+        Reports = Store.List()
+            .Where(entry => (application.Length == 0 || entry.Packages.Any(package => package.Contains(application, StringComparison.OrdinalIgnoreCase))) &&
+                (version.Length == 0 || entry.Run.AssistantVersion.Equals(version, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(ResultFilter) || entry.Outcome.ToString() == ResultFilter))
+            .Take(100).ToArray();
+    }
+
+    private string DetailsUrl(Guid id) => $"/instalador/diagnosticos?run={id:N}" +
+        $"&app={Uri.EscapeDataString(ApplicationFilter ?? "")}&version={Uri.EscapeDataString(VersionFilter ?? "")}" +
+        $"&result={Uri.EscapeDataString(ResultFilter ?? "")}";
+
+    private static string DownloadUrl(Guid id) => $"/panel/setup/diagnostics/{id:N}/download";
+}

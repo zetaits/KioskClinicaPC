@@ -10,7 +10,8 @@ public sealed record EquipmentConfiguration(string ServerUrl, string SetupKey);
 public sealed record EquipmentSelection(string Id, string Version);
 public sealed record EquipmentRequest(bool Pack, bool Kiosk, long CatalogRevision, List<EquipmentSelection> Applications, bool Resume, bool AllowPartialPack = false, bool ResolveLatest = false);
 public sealed record EquipmentEvent(string Kind, string Message, PackRun? Run = null, int? ExitCode = null,
-    bool KioskVerified = false, bool RebootRequired = false, int? Percent = null, bool KioskRebootRequired = false);
+    bool KioskVerified = false, bool RebootRequired = false, int? Percent = null, bool KioskRebootRequired = false,
+    PackDiagnosticEvent? Diagnostic = null);
 public enum CatalogFailure { Unconfigured, Unauthorized, Forbidden, Timeout, Unavailable, Incompatible }
 public sealed class CatalogException(CatalogFailure failure, string message) : Exception(message)
 {
@@ -174,7 +175,7 @@ public sealed class EquipmentExecution(Func<CancellationToken, Task<PackCatalog>
         catch (OperationCanceledException) { return new("result", "Operación cancelada. Un instalador nativo puede seguir activo; comprueba el estado antes de reanudar.", Run: pack?.LastRun, ExitCode: 2, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot); }
         catch (Exception ex)
         {
-            progress(new("diagnostic", EquipmentDiagnostics.Describe(ex)));
+            progress(new("diagnostic", EquipmentDiagnostics.Describe(ex), Diagnostic: PackDiagnosticEvent.Error("EquipmentExecution", ex)));
             return new("result", ex is CatalogException or ComponentPreparationException or ArgumentException or NativeStateException ? ex.Message : "La operación falló. Consulta los diagnósticos de Setup.", Run: pack?.LastRun, ExitCode: started ? 2 : 1, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
         }
         finally { if (pack != null) await pack.DisposeAsync(); }

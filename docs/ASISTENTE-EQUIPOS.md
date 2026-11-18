@@ -185,6 +185,22 @@ si pierde la conexión. El diagnóstico muestra únicamente
 
 ## Estado y diagnósticos
 
+En **Instalador → Diagnósticos del pack** se puede abrir o descargar en texto
+el registro de una ejecución y filtrar por ID WinGet, versión del asistente y
+resultado. El envío se realiza al terminar una ejecución del pack, tanto en
+modo gráfico como silencioso. Incluye los intentos y los códigos que devuelve
+WinGet, las versiones, la verificación y los pasos del instalador alternativo
+de Chrome cuando se usa.
+
+Si falla el envío, el asistente conserva el informe en
+`%ProgramData%\ClinicaPC\Setup\diagnostics` y vuelve a intentarlo al terminar
+la siguiente ejecución elevada. En ese momento también recupera el registro
+de una ejecución interrumpida. La cola local conserva hasta 25 informes
+pendientes durante un máximo de 30 días. El servidor conserva los recibidos
+hasta 30 días, con un máximo de 250 MiB en total. El acceso de lectura requiere
+iniciar sesión en el panel. Los asistentes anteriores dejan su diagnóstico
+en los archivos locales.
+
 Estado y logs del trabajador: `%ProgramData%\ClinicaPC\Setup\last-run.json`,
 `kiosk-run.json` y `logs/`. Los errores de interfaz y autostart se registran en
 `%LOCALAPPDATA%\KioskClinicaPC\Setup\logs\assistant-AAAAMMDD.log`. No se registran

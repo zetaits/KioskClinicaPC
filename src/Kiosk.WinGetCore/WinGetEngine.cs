@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text.Json;
 using Microsoft.Management.Deployment;
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
@@ -126,6 +127,9 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         InstalledEvidence(package, version).Disposition == PackInstalledDisposition.Verified;
     private void RecordEvidence(string log, string stage, PackApplication app, PackInstalledEvidence evidence)
     {
+        if (stage != "before-install")
+            _timings?.Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.Verification, evidence.Disposition.ToString(),
+                app.WingetId, PackDiagnosticReport.SafeVersion(app.PinnedVersion), PackDiagnosticReport.SafeVersion(evidence.Version), stage));
         if (string.IsNullOrEmpty(log)) return;
         try
         {
@@ -138,7 +142,15 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         { _info?.Invoke($"Verification diagnostic could not be written: {ex.GetType().Name}; HRESULT {ex.HResult:X8}"); }
     }
     public Task Preflight(PackItemResult item, string log, CancellationToken ct)
-        => Measure(SetupPhase.Preflight, item.Application.Id, () => PreflightCore(item, log, ct), () => item.State.ToString());
+        => Measure(SetupPhase.Preflight, item.Application.Id, async () =>
+        {
+            try { await PreflightCore(item, log, ct); }
+            catch (Exception ex)
+            {
+                _timings?.Report(PackDiagnosticEvent.Error("Preflight", ex, item.Application.WingetId));
+                throw;
+            }
+        }, () => item.State.ToString());
     private async Task PreflightCore(PackItemResult item, string log, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -235,10 +247,11 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
     }
     public Task<PackNativeResult> ExecuteDeferred(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct)
         => item.Application.WingetId.Equals("Google.Chrome", StringComparison.OrdinalIgnoreCase)
-            ? ChromeEnterpriseFallback.Install(item, log, progress, ct)
+            ? ChromeEnterpriseFallback.Install(item, log, progress, ct, _timings is null ? null : _timings.Report)
             : Task.FromResult(new PackNativeResult(PackNativeDisposition.Failed, "No hay instalador alternativo para esta aplicación."));
     private async Task<PackNativeResult> ExecuteNativeCore(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct, int attempt = 1)
     {
+        long attemptStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         CatalogPackage package;
         InstallOptions options;
         try
@@ -253,13 +266,20 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) { return new(PackNativeDisposition.NotStarted, "Cancelado antes de iniciar WinGet."); }
-        catch (Exception ex) { return new(PackNativeDisposition.Failed, ex.Message); }
+        catch (Exception ex)
+        {
+            _timings?.Report(PackDiagnosticEvent.Error("NativePreparation", ex, item.Application.WingetId));
+            return new(PackNativeDisposition.Failed, ex.Message);
+        }
 
         using var phases = _timings?.Track(item.Application.Id);
         Windows.Foundation.IAsyncOperationWithProgress<InstallResult, InstallProgress> operation;
         try { operation = package.InstalledVersion == null ? _manager.InstallPackageAsync(package, options) : _manager.UpgradePackageAsync(package, options); }
-        catch (Exception)
-        { return new(PackNativeDisposition.Uncertain, "No se puede determinar si WinGet inició el instalador. Se detiene la cola."); }
+        catch (Exception ex)
+        {
+            _timings?.Report(PackDiagnosticEvent.Error("NativeStart", ex, item.Application.WingetId));
+            return new(PackNativeDisposition.Uncertain, "No se puede determinar si WinGet inició el instalador. Se detiene la cola.");
+        }
         int nativeStarted = 0;
         operation.Progress = (_, p) =>
         {
@@ -293,8 +313,9 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         var task = operation.AsTask();
         InstallResult result;
         try { result = await task.WaitAsync(timeout.Token); }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _timings?.Report(PackDiagnosticEvent.Error("NativeWait", ex, item.Application.WingetId));
             CancelOperation(); _ = ObserveNative(task);
             return new(PackNativeDisposition.Uncertain, "Se perdió el resultado de WinGet. El instalador puede seguir activo; se detiene la cola.");
         }
@@ -310,6 +331,13 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             disposition = PackNativeDisposition.Uncertain;
         bool systemRebootPending = WinGetRebootStatus.ReadSystemPending(_info);
         bool rebootRequired = WinGetRebootStatus.Required(result.RebootRequired, result.InstallerErrorCode, systemRebootPending);
+        _timings?.Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.NativeResult, result.Status.ToString(),
+            item.Application.WingetId, PackDiagnosticReport.SafeVersion(item.Application.PinnedVersion),
+            Stage: Volatile.Read(ref nativeStarted) != 0 ? "NativeInstall" :
+                result.Status == InstallResultStatus.DownloadError ? "Download" : "WinGet",
+            Attempt: attempt, HResult: result.ExtendedErrorCode?.HResult, InstallerCode: result.InstallerErrorCode,
+            DurationMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(attemptStarted).TotalMilliseconds,
+            RebootRequired: rebootRequired));
         if (!string.IsNullOrEmpty(log))
         {
             try

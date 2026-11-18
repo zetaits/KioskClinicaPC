@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Kiosk.Server.Services;
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -66,6 +67,45 @@ public sealed class PackApiTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/releases/winget-index", new WingetIndex(DateTime.UtcNow, []))).StatusCode);
         Assert.Single(_factory.Services.GetRequiredService<PackCatalogStore>().Search("Vendor"));
     }
+    [Fact]
+    public async Task Diagnostics_are_private_bounded_and_idempotent()
+    {
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var now = DateTimeOffset.UtcNow;
+        var report = new PackDiagnosticReport(new(Guid.NewGuid(), now, "1.5.14", "1.5.14", "10.0.26100"), now,
+            7, PackDiagnosticOutcome.Partial, 2, false,
+            [new(now, PackDiagnosticKind.NativeResult, "DownloadError", "Google.Chrome", "157",
+                Attempt: 1, HResult: unchecked((int)0x8A150011), InstallerCode: 0),
+             new(now, PackDiagnosticKind.NativeResult, "DownloadError", "TheDocumentFoundation.LibreOffice", "26.8.3.1",
+                Attempt: 2, HttpStatus: 503)]);
+        string ingress = $"/api/setup/v3/diagnostics/{report.Run.Id:N}";
+        string download = $"/panel/setup/diagnostics/{report.Run.Id:N}/download";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync(ingress, report)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Setup-Key", Key);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync(ingress, report)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync(ingress, report)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(ingress, report with { ExitCode = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(ingress, report with
+        {
+            Events = [new(now, PackDiagnosticKind.Error, "https://private.example/secret")]
+        })).StatusCode);
+        using var oversized = new StringContent(new string('x', PackDiagnosticReport.MaximumBytes + 1),
+            System.Text.Encoding.UTF8, "application/json");
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.PutAsync(ingress, oversized)).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await client.GetAsync(download)).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await client.GetAsync("/instalador/diagnosticos")).StatusCode);
+        var store = _factory.Services.GetRequiredService<PackDiagnosticStore>();
+        Assert.Single(store.List());
+        string text = PackDiagnosticStore.Render(store.Read(report.Run.Id)!);
+        Assert.Contains("Google.Chrome · resuelta 157 · intento 1 · HRESULT 0x8A150011 · instalador 0", text);
+        Assert.Contains("TheDocumentFoundation.LibreOffice · resuelta 26.8.3.1 · intento 2 · HTTP 503", text);
+        string path = Path.Combine(_root, "Data", "pack-diagnostics", $"{report.Run.Id:N}.json");
+        File.SetLastWriteTimeUtc(path, now.UtcDateTime.AddDays(-31));
+        store.Purge();
+        Assert.False(File.Exists(path));
+        Assert.Empty(store.List());
+    }
+
     [Fact]
     public async Task Retired_setup_import_is_unavailable()
     {

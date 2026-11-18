@@ -2,15 +2,17 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
 internal enum SetupPhase { Bootstrap, CatalogRefresh, Preflight, Install, Verification, Queued, Download, NativeInstall, PostInstall, PackExecution, PackTotal }
 
 /// <summary>Local timings only: no exception text, HTTP data or credentials.</summary>
-internal sealed class SetupTimingLog(string path)
+internal sealed class SetupTimingLog(string path, Action<PackDiagnosticEvent>? report = null)
 {
     private readonly object _gate = new();
+    internal void Report(PackDiagnosticEvent entry) => report?.Invoke(entry);
     internal Task Measure(SetupPhase phase, string? app, Func<Task> action, Func<string>? outcome = null)
         => Measure(phase, app, async () => { await action(); return true; }, outcome);
 
@@ -33,6 +35,11 @@ internal sealed class SetupTimingLog(string path)
     }
     internal void Record(SetupPhase phase, string? app, DateTime startedAtUtc, TimeSpan duration, string result)
     {
+        // Application IDs in the local timing file are catalogue keys. Per-package versions
+        // and native results are sent separately under the public WinGet ID.
+        if (app is null)
+            Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.Timing, result, Stage: phase.ToString(),
+                DurationMs: (long)duration.TotalMilliseconds));
         try
         {
             var line = JsonSerializer.Serialize(new { atUtc = DateTime.UtcNow, startedAtUtc, phase = phase.ToString(), application = app,

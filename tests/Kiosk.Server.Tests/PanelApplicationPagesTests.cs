@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Kiosk.Server.Services;
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -50,6 +51,30 @@ public sealed class PanelApplicationPagesTests : IDisposable
         string setup = Path.Combine(_root, "Setup", "Setup-EquipoClinicaPC-1.2.0.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(setup)!);
         File.WriteAllBytes(setup, [0x4d, 0x5a, 1, 2]);
+    }
+
+    [Fact]
+    public async Task Pack_diagnostics_can_be_filtered_opened_and_downloaded_from_the_panel()
+    {
+        using var client = PanelClient();
+        var now = DateTimeOffset.UtcNow;
+        var run = new PackDiagnosticRun(Guid.NewGuid(), now, "1.5.14", "1.5.14", "10.0.26100");
+        var report = new PackDiagnosticReport(run, now, 1, PackDiagnosticOutcome.Partial, 2, false,
+            [new(now, PackDiagnosticKind.NativeResult, "DownloadError", "Google.Chrome", HResult: unchecked((int)0x8A150011))]);
+        var store = _factory.Services.GetRequiredService<PackDiagnosticStore>();
+        Assert.True(store.Save(run.Id, JsonSerializer.SerializeToUtf8Bytes(report, PackDiagnosticReport.Json)));
+
+        string page = await client.GetStringAsync("/instalador/diagnosticos?app=chrome&version=1.5.14&result=Partial");
+        Assert.Contains($"run={run.Id:N}", page);
+        Assert.DoesNotContain($"run={run.Id:N}",
+            await client.GetStringAsync("/instalador/diagnosticos?app=LibreOffice"));
+        Assert.Contains("HRESULT 0x8A150011",
+            await client.GetStringAsync($"/instalador/diagnosticos?run={run.Id:N}"));
+        using var download = await client.GetAsync($"/panel/setup/diagnostics/{run.Id:N}/download");
+        Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+        Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("no-store", download.Headers.CacheControl?.ToString());
+        Assert.Contains("HRESULT 0x8A150011", await download.Content.ReadAsStringAsync());
     }
 
     [Fact]

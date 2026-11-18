@@ -22,6 +22,10 @@ en `/aplicaciones`; son funciones independientes.
 
 ## Estado de las verificaciones
 
+El envío de diagnósticos del pack desde el asistente 1.5.14 se comprobó en
+local. El despliegue del servidor, la publicación y el piloto en Windows
+siguen pendientes. [Verificación de diagnósticos del pack](historico/VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md)
+
 La sustitución de la ventana de renovación por la contraseña vigente del panel
 tiene una [verificación local del 15 de octubre de 2026](historico/VERIFICACION-CONTRASENA-PANEL-2026-10-15.md).
 El servidor y los kioskos siguen pendientes de publicación.

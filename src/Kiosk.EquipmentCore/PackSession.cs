@@ -11,6 +11,7 @@ internal sealed class PackSession(string work, Action<string> diagnostic) : IEqu
     internal PackSession(string work, Action<string> diagnostic, Func<CancellationToken, Task<ProcessStartInfo>> startFactory) : this(work, diagnostic) => _startFactory = startFactory;
     private Process? _process;
     private Task? _reader, _errors;
+    internal Action<PackDiagnosticEvent>? PackDiagnostic { get; init; }
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Action<EquipmentEvent>? _progress;
@@ -47,6 +48,11 @@ internal sealed class PackSession(string work, Action<string> diagnostic) : IEqu
             {
                 if (line.Length > 1024 * 1024) throw new InvalidDataException();
                 var value = JsonSerializer.Deserialize<EquipmentEvent>(line, Payload.Json) ?? throw new InvalidDataException();
+                if (value.Kind == "pack-diagnostic")
+                {
+                    if (value.Diagnostic is { } entry) PackDiagnostic?.Invoke(entry);
+                    continue;
+                }
                 if (value.Run is not null) LastRun = value.Run;
                 if (value.Kind == "result")
                 {
