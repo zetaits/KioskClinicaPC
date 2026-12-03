@@ -102,6 +102,8 @@ public sealed class PackManifestStore
             lock (_gate)
             {
                 if (import.Generation != (_current?.Generation ?? Guid.Empty)) throw new ManifestImportConflictException();
+                if (_current?.Snapshot.IncludesDependencies == true && !import.IncludesDependencies)
+                    throw new InvalidDataException("La sincronización debe conservar los manifiestos de requisitos.");
                 var snapshot = new PackManifestSnapshot(import.Revision, import.Commit, _clock.GetUtcNow(),
                     PackManifestAvailability.Current, [.. import.Manifests], import.IncludesDependencies);
                 var next = new SavedSnapshot(Guid.NewGuid(), snapshot);

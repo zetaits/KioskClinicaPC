@@ -28,8 +28,3 @@ requisito al interpretar la comparación.
 Conservar la candidata 1.5.16 para la comparación. Tras desplegar y sincronizar
 la VPS, publicar 1.5.17 como candidata privada. Activarla después de comprobar
 el piloto y sus diagnósticos en el panel.
-
-Desde la copia de publicación de 1.5.17, ejecutar
-`.\deploy-equipment-candidate.ps1`. El comando usa el despliegue habitual,
-verifica la disponibilidad pública y espera a que GitHub Actions sincronice
-los manifiestos y publique la candidata privada.

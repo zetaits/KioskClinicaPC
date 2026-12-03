@@ -182,6 +182,12 @@ public sealed class PackManifestTests : IDisposable
         var input = new PackManifestImport(pack.Revision, Guid.Empty, Commit, manifests, IncludesDependencies: true);
         Assert.Throws<InvalidDataException>(() => store.Import(catalog, input with { Manifests = [.. manifests, Simple("Vendor.Extra")] }));
         store.Import(catalog, input);
+        Assert.Throws<InvalidDataException>(() => store.Import(catalog, input with
+        {
+            Generation = store.Status().Generation,
+            IncludesDependencies = false,
+            Manifests = [manifests[0], manifests[3]]
+        }));
         Assert.Equal(["Vendor.App"], store.Select(pack, new(pack.Revision, [root.Id])).Manifests.Select(x => x.WingetId));
         var selected = store.Select(pack, new(pack.Revision, [root.Id], IncludeDependencies: true));
         Assert.Equal(["Vendor.App", "Vendor.Runtime", "Vendor.Library"], selected.Manifests.Select(x => x.WingetId));
