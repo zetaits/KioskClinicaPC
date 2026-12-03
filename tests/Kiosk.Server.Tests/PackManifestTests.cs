@@ -116,6 +116,16 @@ public sealed class PackManifestTests : IDisposable
         Assert.Equal("Microsoft.VCRedist.2015+.x64", ManifestPolicy.VisualCppDependency(manifest.Yaml, "x64", "msi"));
         Assert.Equal("Microsoft.VCRedist.2015+.x86", ManifestPolicy.VisualCppDependency(manifest.Yaml, "x86", "msi"));
         Assert.Null(ManifestPolicy.VisualCppDependency(manifest.Yaml, "arm64", "msi"));
+        Assert.Equal((ManifestPolicy.VisualCppX64, new Version(14, 0, 0, 0)),
+            ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x64", "msi"));
+        Assert.Null(ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x86", "msi"));
+        Assert.Null(ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x64", "exe"));
+        string versioned = manifest.Yaml.Replace("PackageIdentifier: Microsoft.VCRedist.2015+.x64",
+            "PackageIdentifier: Microsoft.VCRedist.2015+.x64\n      MinimumVersion: 14.52.37029");
+        Assert.Equal(ManifestPolicy.VisualCppVersion("v14.52.37029.0"),
+            ManifestPolicy.VisualCppX64Prerequisite(versioned, "x64", "msi")?.Minimum);
+        Assert.Throws<InvalidDataException>(() =>
+            ManifestPolicy.VisualCppX64Prerequisite(versioned.Replace("14.52.37029", "invalid"), "x64", "msi"));
         foreach (var evidence in new[] { Load(pack, snapshot, "wrong-sha256"), Load(pack, snapshot with { Revision = pack.Revision + 1 }) })
             Assert.Equal("ManifestSnapshotInvalid", Assert.Throws<PackManifestException>(() => evidence.RequireCurrent()).Reason);
         var offline = PackManifestEvidence.Load(new(pack, false, ManifestTransfer: new(HttpStatus: 503)), _root, _clock);

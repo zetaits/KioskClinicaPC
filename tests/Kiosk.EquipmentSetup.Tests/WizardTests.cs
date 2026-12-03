@@ -255,12 +255,34 @@ public sealed class WizardTests
         }, () => Task.CompletedTask);
         window.ShowStep(1); await window.LoadCatalog(); window.Confirm(); await window.Install();
         Assert.Equal("Preparación completa", window.ResultTitle.Text);
-        Assert.Contains("reiniciar Windows ahora o más tarde", window.ResultLabel.Text);
+        Assert.Equal(PackRun.CompletedWithRestartMessage, window.ResultLabel.Text);
         Assert.Equal(Visibility.Visible, window.RestartNowButton.Visibility);
         Assert.Equal("1", window.ResultVerifiedCount.Text);
         Assert.Equal("0", window.ResultPendingCount.Text);
         Assert.Equal("0", window.ResultFailedCount.Text);
         Assert.Equal(Visibility.Collapsed, window.LaunchCheck.Visibility);
+        window.Close();
+    });
+
+    [Fact]
+    public Task LibreOffice_waiting_for_restart_shows_a_pending_application_and_restart_action() => Sta(async () =>
+    {
+        var run = new PackRun { Items = [
+            new() { Application = new("office", "TheDocumentFoundation.LibreOffice", "LibreOffice", "26"),
+                State = PackItemState.Pending, RebootRequired = true, WaitingForPrerequisiteReboot = true,
+                Message = PackRun.LibreOfficeRestartMessage },
+            new() { Application = Catalog.Applications[0], State = PackItemState.Succeeded }
+        ] };
+        var window = new MainWindow(_ => Task.FromResult(Catalog), (_, _, _) =>
+            Task.FromResult(new EquipmentEvent("result", run.Summary, run, ExitCode: 2, RebootRequired: true)),
+            () => Task.CompletedTask);
+        window.ShowStep(1); await window.LoadCatalog(); window.Confirm(); await window.Install();
+        Assert.Equal("REINICIO PENDIENTE", window.ResultStateBadge.Text);
+        Assert.Equal(PackRun.LibreOfficeRestartMessage, window.ResultLabel.Text);
+        Assert.Equal("1", window.ResultVerifiedCount.Text);
+        Assert.Equal("1", window.ResultPendingCount.Text);
+        Assert.Equal("0", window.ResultFailedCount.Text);
+        Assert.Equal(Visibility.Visible, window.RestartNowButton.Visibility);
         window.Close();
     });
     [Fact]

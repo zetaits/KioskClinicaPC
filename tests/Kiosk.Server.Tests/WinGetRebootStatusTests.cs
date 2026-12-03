@@ -16,6 +16,21 @@ public sealed class WinGetRebootStatusTests
         => Assert.Equal(expected, WinGetRebootStatus.Required(api, code, system));
 
     [Theory]
+    [InlineData(0u, 0u, false, false)]
+    [InlineData(3010u, 0u, true, false)]
+    [InlineData(0u, 0x80070BC2u, true, false)]
+    [InlineData(0u, 0x8A150109u, true, false)]
+    [InlineData(0x8A15010Au, 0u, false, true)]
+    [InlineData(0u, 0x8A15010Au, false, true)]
+    [InlineData(0u, 0x80070020u, false, false)]
+    public void WinGet_distinguishes_success_with_restart_from_a_restart_blocking_installation(
+        uint code, uint hresult, bool completed, bool blocked)
+    {
+        Assert.Equal(completed, WinGetRebootStatus.FinishedWithRestart(code, unchecked((int)hresult)));
+        Assert.Equal(blocked, WinGetRebootStatus.BlocksInstall(code, unchecked((int)hresult)));
+    }
+
+    [Theory]
     [InlineData(WinGetRebootStatus.Servicing)]
     [InlineData(WinGetRebootStatus.WindowsUpdate)]
     public void Windows_reboot_marker_is_detected(string marker)

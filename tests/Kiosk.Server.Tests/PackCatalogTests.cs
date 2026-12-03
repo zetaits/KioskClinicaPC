@@ -82,7 +82,8 @@ public sealed class PackCatalogTests : IDisposable
     public void Reboot_notice_is_shown_when_all_items_verified(PackItemState state, bool complete)
     {
         var run = new PackRun { Items = [new() { Application = new("id", "Vendor.App", "App", "1"), State = state, RebootRequired = true }] };
-        Assert.Equal(complete, run.Complete); Assert.Equal(complete, run.Summary.Contains("cambios pendientes de reinicio"));
+        Assert.Equal(complete, run.Complete);
+        Assert.Equal(complete, run.Summary == PackRun.CompletedWithRestartMessage);
     }
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, true); }
 }

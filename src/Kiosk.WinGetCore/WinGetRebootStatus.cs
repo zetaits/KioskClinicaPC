@@ -16,6 +16,17 @@ internal static class WinGetRebootStatus
     internal static bool Required(bool winGetRequired, uint installerCode, bool systemPending)
         => winGetRequired || installerCode is 3010 or 1641 || systemPending;
 
+    internal static bool BlocksInstall(uint installerCode, int? hresult) =>
+        HasCode(installerCode, hresult, 0x8A15010A);
+
+    internal static bool FinishedWithRestart(uint installerCode, int? hresult) =>
+        HasCode(installerCode, hresult, 0x8A150109) || HasCode(installerCode, hresult, 0x8A15010B) ||
+        HasCode(installerCode, hresult, 3010) || HasCode(installerCode, hresult, 1641);
+
+    private static bool HasCode(uint installerCode, int? hresult, uint code) =>
+        installerCode == code || (uint?)hresult == code ||
+        (code <= ushort.MaxValue && (installerCode == (0x80070000 | code) || (uint?)hresult == (0x80070000 | code)));
+
     internal static bool Read(Func<string, bool> keyExists, Func<string, object?> sessionValue)
         => keyExists(Servicing) || keyExists(WindowsUpdate) ||
             HasPendingFiles(sessionValue("PendingFileRenameOperations")) ||

@@ -21,7 +21,7 @@ public enum PackItemState { Pending, Checking, Installing, Succeeded, AlreadyIns
 // Activity is additive: persisted state values remain compatible with older panels/workers.
 public enum PackItemPhase { Queued, Downloading, Installing, PostInstall, WaitingVerification, Verifying }
 public sealed record PackProgress(PackItemPhase Phase, string Message, ulong? BytesDownloaded = null, ulong? BytesRequired = null);
-public enum PackNativeDisposition { Succeeded, AlreadyInstalled, Failed, Uncertain, NotStarted, Deferred }
+public enum PackNativeDisposition { Succeeded, AlreadyInstalled, Failed, Uncertain, NotStarted, Deferred, RestartToContinue }
 public sealed record PackNativeResult(PackNativeDisposition Disposition, string Message,
     bool RebootRequired = false, string? InstalledVersion = null);
 public sealed record PackVerificationResult(bool Verified, string Message, string? InstalledVersion = null);
@@ -39,6 +39,7 @@ public sealed class PackItemResult
     public string Message { get; set; } = "Pendiente";
     public bool RebootRequired { get; set; }
     public bool RequiresRebootBeforeRetry { get; set; }
+    public bool WaitingForPrerequisiteReboot { get; set; }
     public DateTime? LastAttemptBootTimeUtc { get; set; }
     public bool Verified => State is PackItemState.Succeeded or PackItemState.AlreadyInstalled;
     public PackItemResult Copy() => (PackItemResult)MemberwiseClone();
@@ -83,7 +84,11 @@ public sealed class PackRun
         $"{Items.Count(item => item.Phase == PackItemPhase.Verifying)} verificando";
     public bool Complete => Items.Count > 0 && Items.All(x => x.Verified);
     public bool RebootRequired => Items.Any(x => x.RebootRequired);
+    public bool LibreOfficeWaitingForReboot => Items.Any(x => x.WaitingForPrerequisiteReboot);
+    public const string LibreOfficeRestartMessage = "Reinicia el equipo y reanuda para terminar LibreOffice.";
+    public const string CompletedWithRestartMessage = "Instalación completada. Reinicia el equipo para aplicar los cambios.";
     public string Summary => Complete
-        ? (RebootRequired ? "Todas las aplicaciones verificadas. Windows tiene cambios pendientes de reinicio." : "Todas las aplicaciones instaladas y verificadas.")
+        ? (RebootRequired ? CompletedWithRestartMessage : "Todas las aplicaciones instaladas y verificadas.")
+        : LibreOfficeWaitingForReboot ? LibreOfficeRestartMessage
         : $"Quedan {Items.Count(x => !x.Verified)} aplicaciones pendientes o con errores. No se da el pack por completado.";
 }

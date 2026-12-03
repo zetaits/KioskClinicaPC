@@ -47,6 +47,16 @@ mismo canal que cumpla ambas condiciones. El resultado muestra la versión y el
 motivo. Un fallo de la VPS o la falta de una copia utilizable deja las aplicaciones
 afectadas pendientes. La instalación parcial requiere autorización del usuario.
 Un instalador activo o de resultado incierto detiene la cola.
+
+Si falta instalar LibreOffice y su manifiesto validado declara Visual C++ x64,
+el trabajador comprueba la versión del Redistributable en el registro del
+equipo. Si falta o no alcanza el mínimo del manifiesto, lo instala una vez
+desde el origen oficial WinGet, en silencio y sin reinicio automático, antes
+de iniciar la cola. WinGet conserva sus comprobaciones de dependencias y hash
+al instalar LibreOffice. El diagnóstico registra Visual C++ y LibreOffice por
+separado. Un fallo confirmado de Visual C++ queda en el resultado de LibreOffice
+y permite continuar con las demás aplicaciones.
+
 Si la URL sin versión del MSI empresarial de Chrome se adelanta al manifiesto y WinGet
 detecta un hash distinto, el asistente usa la descarga oficial firmada y comprueba
 identidad y versión antes de instalar. Las demás aplicaciones siguen la política

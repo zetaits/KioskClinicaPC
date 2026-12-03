@@ -15,6 +15,12 @@ public interface IPackDeferredBackend
     Task<PackNativeResult> ExecuteDeferred(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct);
 }
 
+public interface IPackPrerequisiteBackend
+{
+    bool CanPreparePrerequisite(PackItemResult item);
+    Task<PackNativeResult> PreparePrerequisite(PackItemResult item, string logs, Action starting, CancellationToken ct);
+}
+
 /// <summary>Checks the entire immutable selection before installing. Never retries an ambiguous native install.</summary>
 public static class PackExecution
 {
@@ -33,6 +39,15 @@ public static class PackExecution
             bool uncertain = item.RequiresRebootBeforeRetry || item.State is PackItemState.Installing or PackItemState.VerificationPending;
             var currentBoot = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
             bool sameBoot = Math.Abs((currentBoot - (item.LastAttemptBootTimeUtc ?? run.HostBootTimeUtc)).TotalMinutes) < 1;
+            if (item.WaitingForPrerequisiteReboot && sameBoot)
+            {
+                item.State = PackItemState.Pending;
+                item.Message = PackRun.LibreOfficeRestartMessage;
+                changed?.Invoke(run.Copy());
+                continue;
+            }
+            if (item.WaitingForPrerequisiteReboot) item.RebootRequired = false;
+            item.WaitingForPrerequisiteReboot = false;
             // A reboot ends a previous native installer. Clear its stale guard before
             // checking, even when this new check rejects an unrelated scope/version.
             // Preflight can still set a fresh guard if it finds an active installer.
@@ -79,8 +94,47 @@ public static class PackExecution
             (run.Definition is null && !run.Items.Any(x => x.State == PackItemState.Pending || x.Verified)))) return false;
         if (beforeInstall != null && !await beforeInstall()) return false;
         long start = Stopwatch.GetTimestamp();
-        try { return await Pipeline(run, engine, logs, changed, save, options, ct); }
+        try
+        {
+            if (engine is IPackPrerequisiteBackend prerequisites &&
+                !await PreparePrerequisites(run, prerequisites, logs, changed, save, ct)) return false;
+            return await Pipeline(run, engine, logs, changed, save, options, ct);
+        }
         finally { executionTiming?.Invoke(Stopwatch.GetElapsedTime(start)); }
+    }
+
+    private static async Task<bool> PreparePrerequisites(PackRun run, IPackPrerequisiteBackend engine, string logs,
+        Action<PackRun>? changed, Action<PackRun> save, CancellationToken ct)
+    {
+        foreach (var item in run.Items.Where(i => i.State == PackItemState.Pending && !i.WaitingForPrerequisiteReboot && engine.CanPreparePrerequisite(i)))
+        {
+            if (ct.IsCancellationRequested) return false;
+            var result = await engine.PreparePrerequisite(item.Copy(), logs, () =>
+            {
+                item.State = PackItemState.Installing;
+                item.NativeInstallSucceeded = false;
+                item.LastAttemptBootTimeUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+                item.Message = "Preparando Visual C++ x64 para LibreOffice…";
+                save(run.Copy());
+                changed?.Invoke(run.Copy());
+            }, ct);
+            item.RebootRequired |= result.RebootRequired;
+            item.State = result.Disposition switch
+            {
+                PackNativeDisposition.Failed => PackItemState.Failed,
+                PackNativeDisposition.Uncertain => PackItemState.VerificationPending,
+                _ => PackItemState.Pending
+            };
+            item.WaitingForPrerequisiteReboot = result.Disposition == PackNativeDisposition.RestartToContinue;
+            item.RequiresRebootBeforeRetry = result.Disposition == PackNativeDisposition.Uncertain;
+            if (item.WaitingForPrerequisiteReboot || item.RequiresRebootBeforeRetry)
+                item.LastAttemptBootTimeUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+            item.Message = result.Message;
+            save(run.Copy());
+            changed?.Invoke(run.Copy());
+            if (item.RequiresRebootBeforeRetry || ct.IsCancellationRequested) return false;
+        }
+        return true;
     }
 
     private sealed record Update(int Index, PackProgress? Progress = null, PackNativeResult? Native = null,
@@ -92,7 +146,8 @@ public static class PackExecution
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var updates = Channel.CreateUnbounded<Update>(new() { SingleReader = true });
         using var cancellation = ct.Register(() => updates.Writer.TryWrite(new(-1, Stop: true)));
-        var pending = new Queue<int>(Enumerable.Range(0, run.Items.Count).Where(i => run.Items[i].State == PackItemState.Pending)
+        var pending = new Queue<int>(Enumerable.Range(0, run.Items.Count).Where(i =>
+            run.Items[i].State == PackItemState.Pending && !run.Items[i].WaitingForPrerequisiteReboot)
             .OrderBy(i => run.Items[i].Application.Order).ThenBy(i => i));
         var native = new HashSet<int>();
         var verification = new Queue<int>();
@@ -218,6 +273,9 @@ public static class PackExecution
                         case PackNativeDisposition.Deferred:
                             item.State = PackItemState.Pending; item.RequiresRebootBeforeRetry = false;
                             deferred.Add(update.Index); inFlight--; break;
+                        case PackNativeDisposition.RestartToContinue:
+                            item.State = PackItemState.Pending; item.WaitingForPrerequisiteReboot = true;
+                            item.RequiresRebootBeforeRetry = false; inFlight--; break;
                         default:
                             item.State = PackItemState.Failed; item.RequiresRebootBeforeRetry = false; inFlight--; break;
                     }

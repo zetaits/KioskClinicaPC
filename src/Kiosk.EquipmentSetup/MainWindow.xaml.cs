@@ -235,6 +235,7 @@ public partial class MainWindow : Window
         bool hasPending = _lastRun?.Items.Any(i => !i.Verified && i.State != PackItemState.Failed) == true;
         bool incomplete = hasVerified || hasPending;
         bool rebootPending = result.ExitCode == 0 && result.RebootRequired;
+        bool libreOfficeWaiting = _lastRun?.LibreOfficeWaitingForReboot == true;
         string tone = result.ExitCode == 0 && !rebootPending ? "Success" : stopped || incomplete || rebootPending ? "Warning" : "Error";
         Brush color = (Brush)FindResource(tone + "Brush");
         ResultBanner.Background = (Brush)FindResource(tone + "SurfaceBrush");
@@ -242,14 +243,15 @@ public partial class MainWindow : Window
         ResultIconBorder.Background = color;
         ResultStateBadge.Foreground = color;
         ResultIcon.Text = result.ExitCode == 0 && !rebootPending ? "✓" : stopped || incomplete || rebootPending ? "!" : "×";
-        ResultStateBadge.Text = rebootPending ? "REINICIO PENDIENTE" : result.ExitCode == 0 ? "COMPLETADO" :
+        ResultStateBadge.Text = rebootPending || libreOfficeWaiting && !stopped ? "REINICIO PENDIENTE" : result.ExitCode == 0 ? "COMPLETADO" :
             stopped ? "DETENIDO" : incomplete ? "INCOMPLETO" : "ERROR";
         ResultTitle.Text = rebootPending && result.KioskRebootRequired ? "Reinicio pendiente" : result.ExitCode == 0 ? "Preparación completa" : stopped ? "Preparación detenida" :
             hasVerified ? "Preparación parcial" : hasPending ? "Preparación pendiente" : "No se pudo completar";
         ResultLabel.Text = result.Message + (result.RebootRequired
-            ? result.ExitCode != 0 ? "\nComprueba que no quedan instaladores activos antes de reiniciar Windows manualmente."
+            ? result.ExitCode != 0 ? (libreOfficeWaiting && !stopped ? "" : "\nComprueba que no quedan instaladores activos antes de reiniciar Windows manualmente.")
                 : result.KioskRebootRequired ? "\nReinicia Windows antes de abrir Kiosk."
                 : request.Kiosk && result.KioskVerified && result.ExitCode == 0 ? "\nPuedes reiniciar Windows ahora o más tarde; Kiosk ya puede abrirse."
+                : result.Message == PackRun.CompletedWithRestartMessage ? ""
                 : "\nPuedes reiniciar Windows ahora o más tarde para aplicar los cambios pendientes."
             : "");
         ResultDetails.Text = _lastRun == null ? "" : string.Join("\n", _lastRun.Items.Select(ItemDetails));
@@ -276,7 +278,7 @@ public partial class MainWindow : Window
         // run also waits for the pack session and its final callbacks before offering launch.
         _canLaunch = request.Kiosk && result.KioskVerified && result.ExitCode == 0 && !result.KioskRebootRequired &&
             !_cancel.IsCancellationRequested && !_closeRequested;
-        RestartNowButton.Visibility = rebootPending ? Visibility.Visible : Visibility.Collapsed;
+        RestartNowButton.Visibility = rebootPending || libreOfficeWaiting && !stopped ? Visibility.Visible : Visibility.Collapsed;
         RestartNowButton.IsEnabled = true;
         LaunchCheck.Visibility = _canLaunch ? Visibility.Visible : Visibility.Collapsed;
         LaunchCheck.IsChecked = _canLaunch;

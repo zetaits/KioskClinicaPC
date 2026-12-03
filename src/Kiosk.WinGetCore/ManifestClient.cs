@@ -13,7 +13,7 @@ internal sealed class ManifestClient(HttpClient http,
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private (string Reason, HttpRequestException? Cause)? _unavailable;
 
-    public async Task Validate(string id, string version, string architecture, string type, CancellationToken ct = default)
+    public async Task<string> Validate(string id, string version, string architecture, string type, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         string directory = ManifestPolicy.RelativeDirectory(id, version);
@@ -62,7 +62,7 @@ internal sealed class ManifestClient(HttpClient http,
                 ct.ThrowIfCancellationRequested();
                 if (!ManifestPolicy.SupportsSilentMachine(yaml, architecture, type))
                     throw new InvalidDataException("El manifiesto oficial no declara instalación silenciosa machine-wide para el instalador aplicable.");
-                return;
+                return yaml;
             }
         }
         throw new CatalogDriftException("El manifiesto oficial de esta versión ya no está disponible.");

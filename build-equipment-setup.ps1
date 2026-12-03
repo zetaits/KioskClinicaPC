@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.5.15',
+    [string]$Version = '1.5.16',
     [string]$KioskVersion,
     [switch]$Publish,
     [switch]$PrepareRelease

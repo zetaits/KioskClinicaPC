@@ -71,6 +71,11 @@ Kiosk si está verificado y su propio instalador no ha pedido reinicio. El
 reinicio se puede hacer ahora o más tarde; solo se inicia al pulsar el botón y
 confirmar. Si el instalador de Kiosk pide reinicio, se espera antes de abrirlo.
 
+Si WinGet indica que debe reiniciarse Windows para continuar con LibreOffice,
+el asistente termina las demás aplicaciones y deja LibreOffice pendiente.
+Reinicia y reabre el asistente para reanudar. Si las aplicaciones ya están
+verificadas, el aviso de reinicio aparece con la instalación completada.
+
 ## Aplicaciones y reanudación
 
 La definición procede de `/api/setup/v3/catalog` con `X-Setup-Key` y el encabezado

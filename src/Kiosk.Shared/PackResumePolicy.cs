@@ -23,6 +23,7 @@ public static class PackResumePolicy
                 NativeInstallSucceeded = old?.NativeInstallSucceeded == true,
                 State = keepVerified ? old!.State : resume && sameVersion ? old!.State : PackItemState.Pending,
                 RequiresRebootBeforeRetry = old != null && Uncertain(old) && SameBoot(old),
+                WaitingForPrerequisiteReboot = old?.WaitingForPrerequisiteReboot == true && SameBoot(old),
                 RebootRequired = old != null && SameBoot(old) && old.RebootRequired,
                 LastAttemptBootTimeUtc = old?.LastAttemptBootTimeUtc ?? previous?.HostBootTimeUtc };
         }).ToList() };

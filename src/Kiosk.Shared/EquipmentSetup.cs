@@ -187,9 +187,12 @@ public sealed class EquipmentExecution(Func<CancellationToken, Task<PackCatalog>
                 started = true;
                 bool complete = await pack.Install(progress, ct);
                 reboot |= pack.RebootRequired;
-                if (!complete) return new("result", "Quedan aplicaciones pendientes o sin verificar. Puedes reanudar tras revisar el resultado.", Run: pack.LastRun, ExitCode: 2, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
+                if (!complete) return new("result", pack.LastRun?.LibreOfficeWaitingForReboot == true ? PackRun.LibreOfficeRestartMessage
+                    : "Quedan aplicaciones pendientes o sin verificar. Puedes reanudar tras revisar el resultado.",
+                    Run: pack.LastRun, ExitCode: 2, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
             }
-            return new("result", "Todos los componentes seleccionados están verificados.", Run: pack?.LastRun, ExitCode: 0, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
+            return new("result", reboot && !kioskReboot ? PackRun.CompletedWithRestartMessage : "Todos los componentes seleccionados están verificados.",
+                Run: pack?.LastRun, ExitCode: 0, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
         }
         catch (SelectionChangedException ex) { return new("review", ex.Message, ExitCode: 1); }
         catch (OperationCanceledException) { return new("result", "Operación cancelada. Un instalador nativo puede seguir activo; comprueba el estado antes de reanudar.", Run: pack?.LastRun, ExitCode: 2, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot); }

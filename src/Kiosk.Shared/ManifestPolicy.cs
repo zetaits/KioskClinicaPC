@@ -3,12 +3,14 @@ using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
+using Version = System.Version;
 
 namespace Kiosk.SetupHelper;
 
 /// <summary>WinGet's API doesn't expose InstallModes. Validate the official manifest, not guessed EXE flags.</summary>
 public static class ManifestPolicy
 {
+    public const string VisualCppX64 = "Microsoft.VCRedist.2015+.x64";
     public static string RelativeDirectory(string id, string version)
     {
         if (!Regex.IsMatch(id, "^[A-Za-z0-9][A-Za-z0-9._+-]{1,199}$") || version is "." or ".." || version.IndexOfAny(['/', '\\', '\r', '\n']) >= 0)
@@ -71,9 +73,33 @@ public static class ManifestPolicy
     }
     public static string? VisualCppDependency(string yaml, string architecture, string installerType)
     {
+        var ids = VisualCppDependencies(yaml, architecture, installerType)
+            .Select(package => Scalar(package, "PackageIdentifier")).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return ids.Length == 1 ? ids[0] : null;
+    }
+
+    public static (string Id, Version Minimum)? VisualCppX64Prerequisite(string yaml, string architecture, string installerType)
+    {
+        Version? minimum = null;
+        foreach (var package in VisualCppDependencies(yaml, architecture, installerType))
+        {
+            if (!Scalar(package, "PackageIdentifier").Equals(VisualCppX64, StringComparison.OrdinalIgnoreCase)) continue;
+            var field = Node(package, "MinimumVersion");
+            var version = field is null ? new Version(14, 0, 0, 0) : VisualCppVersion(Scalar(package, "MinimumVersion"))
+                ?? throw new InvalidDataException("La versión mínima de Visual C++ x64 no es válida.");
+            if (minimum is null || version > minimum) minimum = version;
+        }
+        return minimum is null ? null : (VisualCppX64, minimum);
+    }
+
+    public static Version? VisualCppVersion(string? value) =>
+        Version.TryParse(value?.TrimStart('v', 'V'), out var version)
+            ? new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision)) : null;
+
+    private static IEnumerable<YamlMappingNode> VisualCppDependencies(string yaml, string architecture, string installerType)
+    {
         var root = Parse(yaml);
-        if (root is null || Node(root, "Installers") is not YamlSequenceNode installers) return null;
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root is null || Node(root, "Installers") is not YamlSequenceNode installers) yield break;
         foreach (var installer in installers.Children.OfType<YamlMappingNode>())
         {
             string Value(string key) => ((Node(installer, key) ?? Node(root, key)) as YamlScalarNode)?.Value ?? "";
@@ -85,10 +111,9 @@ public static class ManifestPolicy
             foreach (var package in packages.Children.OfType<YamlMappingNode>())
             {
                 string id = Scalar(package, "PackageIdentifier");
-                if (Regex.IsMatch(id, @"\AMicrosoft\.VCRedist\.[A-Za-z0-9.+-]{1,60}\z")) ids.Add(id);
+                if (Regex.IsMatch(id, @"\AMicrosoft\.VCRedist\.[A-Za-z0-9.+-]{1,60}\z", RegexOptions.IgnoreCase)) yield return package;
             }
         }
-        return ids.Count == 1 ? ids.Single() : null;
     }
     private static string Scalar(YamlMappingNode map, string key) => (Node(map, key) as YamlScalarNode)?.Value ?? "";
     private static YamlNode? Node(YamlMappingNode map, string key) => map.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;

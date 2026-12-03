@@ -6,10 +6,21 @@ namespace Kiosk.Server.Tests;
 public sealed class PackExecutionTests
 {
     private static PackRun Run() => new() { Items = Enumerable.Range(0, 3).Select(i => new PackItemResult { Application = new(i.ToString(), "Vendor.App" + i, "App" + i, "1") }).ToList() };
-    private sealed class Backend : IPackBackend
+    private sealed class Backend : IPackBackend, IPackPrerequisiteBackend
     {
         public List<string> Calls = [];
         public string? Reject, Fail, Cancel, Already, Unverified, Active;
+        public PackNativeResult? Prerequisite;
+        public Action? OnPrerequisite;
+
+        public bool CanPreparePrerequisite(PackItemResult item) => Prerequisite is not null && item.Application.Id == "1";
+        public Task<PackNativeResult> PreparePrerequisite(PackItemResult item, string logs, Action starting, CancellationToken ct)
+        {
+            Calls.Add("prerequisite");
+            if (Prerequisite!.Disposition != PackNativeDisposition.AlreadyInstalled) starting();
+            OnPrerequisite?.Invoke();
+            return Task.FromResult(Prerequisite);
+        }
         public Task Preflight(PackItemResult item, string log, CancellationToken ct)
         {
             Calls.Add("check" + item.Application.Id);
@@ -44,6 +55,63 @@ public sealed class PackExecutionTests
         var backend = new Backend(); var run = Run();
         Assert.True(await PackExecution.Run(run, backend, ".", null, _ => { }, false, CancellationToken.None));
         Assert.Equal(new[] { "check0", "check1", "check2", "install0", "install1", "install2" }, backend.Calls);
+    }
+
+    [Theory]
+    [InlineData(PackNativeDisposition.AlreadyInstalled, false, PackItemState.Succeeded)]
+    [InlineData(PackNativeDisposition.Succeeded, true, PackItemState.Succeeded)]
+    [InlineData(PackNativeDisposition.RestartToContinue, true, PackItemState.Pending)]
+    [InlineData(PackNativeDisposition.Failed, true, PackItemState.Failed)]
+    [InlineData(PackNativeDisposition.Uncertain, false, PackItemState.VerificationPending)]
+    public async Task Prerequisite_finishes_before_the_queue_and_only_blocks_affected_work(
+        PackNativeDisposition disposition, bool rebootRequired, PackItemState expected)
+    {
+        var backend = new Backend { Prerequisite = new(disposition, "Resultado de Visual C++", rebootRequired) };
+        var run = Run();
+        PackRun? saved = null;
+        backend.OnPrerequisite = () => Assert.Equal(
+            disposition == PackNativeDisposition.AlreadyInstalled ? PackItemState.Pending : PackItemState.Installing,
+            saved!.Items[1].State);
+        bool complete = await PackExecution.Run(run, backend, ".", null, value => saved = value, false, default);
+        Assert.Equal(expected == PackItemState.Succeeded, complete);
+        Assert.Equal(new[] { "check0", "check1", "check2", "prerequisite" }, backend.Calls.Take(4));
+        Assert.Equal(disposition != PackNativeDisposition.Uncertain, backend.Calls.Contains("install0"));
+        Assert.Equal(complete, backend.Calls.Contains("install1"));
+        Assert.Equal(expected, saved!.Items[1].State);
+        Assert.Equal(rebootRequired, run.RebootRequired);
+        Assert.Equal(disposition == PackNativeDisposition.RestartToContinue, run.LibreOfficeWaitingForReboot);
+        if (run.LibreOfficeWaitingForReboot) Assert.Equal(PackRun.LibreOfficeRestartMessage, run.Summary);
+        if (expected == PackItemState.Failed) Assert.Equal("Resultado de Visual C++", run.Items[1].Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_restart_blocked_prerequisite_can_only_retry_after_a_new_boot(bool rebooted)
+    {
+        var previous = Run();
+        previous.Items[1].WaitingForPrerequisiteReboot = true;
+        previous.Items[1].RebootRequired = true;
+        previous.Items[1].LastAttemptBootTimeUtc = previous.HostBootTimeUtc.AddDays(rebooted ? -1 : 0);
+        var run = KioskClinicaPC.Equipment.PackResumePolicy.Create(
+            new(1, previous.Items.Select(i => i.Application).ToList()), previous, true);
+        var backend = new Backend { Prerequisite = new(PackNativeDisposition.AlreadyInstalled, "Visual C++ disponible") };
+        Assert.Equal(rebooted, await PackExecution.Run(run, backend, ".", null, _ => { }, false, default));
+        Assert.Equal(rebooted, backend.Calls.Contains("prerequisite"));
+        Assert.Equal(rebooted, backend.Calls.Contains("install1"));
+        Assert.Contains("install2", backend.Calls);
+        Assert.Equal(!rebooted, run.RebootRequired);
+    }
+
+    [Fact]
+    public async Task Preview_and_verified_applications_do_not_prepare_a_prerequisite()
+    {
+        var backend = new Backend { Prerequisite = new(PackNativeDisposition.Succeeded, "Visual C++ instalado") };
+        Assert.True(await PackExecution.Run(Run(), backend, ".", null, _ => { }, true, default));
+        backend.Already = "1";
+        Assert.True(await PackExecution.Run(Run(), backend, ".", null, _ => { }, false, default));
+        Assert.DoesNotContain("prerequisite", backend.Calls);
+        Assert.DoesNotContain("install1", backend.Calls);
     }
     [Fact]
     public async Task Preflight_rejection_installs_nothing()

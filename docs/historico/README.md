@@ -6,6 +6,7 @@ Para operar el sistema, usar el [índice de guías actuales](../README.md).
 
 | Documento | Alcance |
 | --- | --- |
+| [Visual C++ x64 y asistente 1.5.16](VERIFICACION-ASISTENTE-1.5.16.md) | Preparación previa para LibreOffice, validación y estado de publicación. |
 | [Manifiestos WinGet y asistente 1.5.15](VERIFICACION-ASISTENTE-1.5.15.md) | VPS desplegada, primera sincronización y candidata privada importada. Piloto y activación pendientes. |
 | [Diagnósticos del pack](VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md) | Compilación y pruebas locales del envío, consulta, descarga y retención. Despliegue y piloto pendientes. |
 | [Desfase del MSI de Chrome](VERIFICACION-CHROME-PACK-2026-10-14.md) | Evidencia del hash WinGet distinto y corrección local acotada. Instalación integral y publicación pendientes. |

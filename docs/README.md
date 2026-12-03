@@ -22,6 +22,9 @@ en `/aplicaciones`; son funciones independientes.
 
 ## Estado de las verificaciones
 
+La [verificación del asistente 1.5.16](historico/VERIFICACION-ASISTENTE-1.5.16.md)
+recoge los resultados de la preparación de Visual C++ x64 y el estado del piloto.
+
 La [verificación de manifiestos WinGet y del asistente 1.5.15](historico/VERIFICACION-ASISTENTE-1.5.15.md)
 recoge las pruebas, el despliegue, la primera sincronización de producción y la
 importación de la candidata privada. El piloto de Windows y la activación
