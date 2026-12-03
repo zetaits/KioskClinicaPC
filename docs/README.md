@@ -22,6 +22,9 @@ en `/aplicaciones`; son funciones independientes.
 
 ## Estado de las verificaciones
 
+La [verificación del asistente 1.5.17](historico/VERIFICACION-ASISTENTE-1.5.17.md)
+recoge las pruebas de requisitos, el estado del piloto y la publicación.
+
 La [verificación del asistente 1.5.16](historico/VERIFICACION-ASISTENTE-1.5.16.md)
 recoge los resultados de la preparación de Visual C++ x64 y el estado del piloto.
 

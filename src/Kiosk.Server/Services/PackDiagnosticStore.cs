@@ -123,14 +123,14 @@ public sealed class PackDiagnosticStore(string dataDirectory, TimeProvider clock
             text.Append($"{entry.AtUtc.UtcDateTime:O} {entry.Kind} {entry.Status}");
             if (entry.Package is { } package) text.Append($" · {package}");
             if (entry.Stage is { } stage) text.Append($" · fase {stage}");
-            if (entry.Resolved is { } resolved) text.Append($" · resuelta {resolved}");
+            if (entry.Resolved is { } resolved) text.Append(entry.Stage == "Prerequisite" ? $" · mínimo {resolved}" : $" · resuelta {resolved}");
             if (entry.Installed is { } installed) text.Append($" · instalada {installed}");
             if (entry.Attempt is { } attempt) text.Append($" · intento {attempt}");
             if (entry.HResult is { } code) text.Append($" · HRESULT 0x{code:X8}");
             if (entry.Status == "DependencyFailed") text.Append(" · fallo de instalación de dependencias de WinGet");
             if (entry.InstallerCode is { } installer) text.Append($" · instalador {installer}");
             if (entry.HttpStatus is { } http) text.Append($" · HTTP {http}");
-            if (entry.Dependency is { } dependency) text.Append($" · Visual C++ Redistributable declarado: {dependency}");
+            if (entry.Dependency is { } dependency) text.Append($" · requisito {dependency}");
             if (entry.DurationMs is { } ms) text.Append($" · {ms} ms");
             if (entry.RebootRequired == true) text.Append(" · reinicio pendiente");
             text.AppendLine();

@@ -18,7 +18,7 @@ internal static class PackManifestEndpoints
             var status = store.Status();
             var missing = definition.Applications.Where(x => !status.CoveredIds.Contains(x.WingetId)).Select(x => x.WingetId).ToArray();
             return Results.Ok(new { definition.Revision, status.Generation, status.Commit, status.SyncedAtUtc,
-                status.Availability, ids = definition.Applications.Select(x => x.WingetId), missing,
+                status.Availability, status.IncludesDependencies, ids = definition.Applications.Select(x => x.WingetId), missing,
                 readyForPublication = status.Availability == PackManifestAvailability.Current && missing.Length == 0 });
         });
 

@@ -41,6 +41,14 @@ public sealed class PackItemResult
     public bool RequiresRebootBeforeRetry { get; set; }
     public bool WaitingForPrerequisiteReboot { get; set; }
     public DateTime? LastAttemptBootTimeUtc { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PackRequirements Requirements { get; set; } = PackRequirements.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PackRequirementException? RequirementError { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PackInstallerTraits? ValidatedInstaller { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ValidatedManifest { get; set; }
     public bool Verified => State is PackItemState.Succeeded or PackItemState.AlreadyInstalled;
     public PackItemResult Copy() => (PackItemResult)MemberwiseClone();
     public string ActivityLabel() => Phase switch
@@ -72,23 +80,26 @@ public sealed class PackRun
     public DateTime StartedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime HostBootTimeUtc { get; set; } = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
     public List<PackItemResult> Items { get; set; } = [];
+    public List<PackItemResult> AuxiliaryItems { get; set; } = [];
     public PackRun Copy() => new()
     {
         CatalogRevision = CatalogRevision, StartedAtUtc = StartedAtUtc, HostBootTimeUtc = HostBootTimeUtc,
         Definition = Definition is null ? null : Definition with { Applications = [.. Definition.Applications] },
-        Items = Items.Select(item => item.Copy()).ToList()
+        Items = Items.Select(item => item.Copy()).ToList(),
+        AuxiliaryItems = AuxiliaryItems.Select(item => item.Copy()).ToList()
     };
     public string ActivitySummary() => $"{Items.Count(item => item.Verified)} / {Items.Count} verificadas · " +
         $"{Items.Count(item => item.Phase == PackItemPhase.Downloading)} descargando · " +
         $"{Items.Count(item => item.Phase is PackItemPhase.Installing or PackItemPhase.PostInstall || item.State == PackItemState.Installing && item.Phase is null)} instalando · " +
         $"{Items.Count(item => item.Phase == PackItemPhase.Verifying)} verificando";
     public bool Complete => Items.Count > 0 && Items.All(x => x.Verified);
-    public bool RebootRequired => Items.Any(x => x.RebootRequired);
-    public bool LibreOfficeWaitingForReboot => Items.Any(x => x.WaitingForPrerequisiteReboot);
-    public const string LibreOfficeRestartMessage = "Reinicia el equipo y reanuda para terminar LibreOffice.";
+    public bool RebootRequired => Items.Concat(AuxiliaryItems).Any(x => x.RebootRequired);
+    public bool NativeInstallerUncertain => Items.Concat(AuxiliaryItems).Any(x => x.RequiresRebootBeforeRetry && !x.NativeInstallSucceeded);
+    public bool WaitingForReboot => Items.Any(x => x.WaitingForPrerequisiteReboot);
+    public const string RestartToContinueMessage = "Reinicia el equipo y reanuda para terminar las instalaciones pendientes.";
     public const string CompletedWithRestartMessage = "Instalación completada. Reinicia el equipo para aplicar los cambios.";
     public string Summary => Complete
         ? (RebootRequired ? CompletedWithRestartMessage : "Todas las aplicaciones instaladas y verificadas.")
-        : LibreOfficeWaitingForReboot ? LibreOfficeRestartMessage
+        : WaitingForReboot ? RestartToContinueMessage
         : $"Quedan {Items.Count(x => !x.Verified)} aplicaciones pendientes o con errores. No se da el pack por completado.";
 }

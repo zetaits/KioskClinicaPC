@@ -29,14 +29,15 @@ public sealed class PackManifestStore
                 ?? throw new InvalidDataException("Copia de manifiestos vacía.");
     }
 
-    public (Guid Generation, string? Commit, DateTimeOffset? SyncedAtUtc, PackManifestAvailability Availability, HashSet<string> CoveredIds) Status()
+    public (Guid Generation, string? Commit, DateTimeOffset? SyncedAtUtc, PackManifestAvailability Availability,
+        HashSet<string> CoveredIds, bool IncludesDependencies) Status()
     {
         lock (_gate)
         {
             var snapshot = _current?.Snapshot;
             return (_current?.Generation ?? Guid.Empty, snapshot?.Commit, snapshot?.SyncedAtUtc,
                 Availability(snapshot), snapshot?.Manifests.Select(x => x.WingetId).ToHashSet(StringComparer.OrdinalIgnoreCase)
-                    ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase), snapshot?.IncludesDependencies == true);
         }
     }
 
@@ -48,13 +49,14 @@ public sealed class PackManifestStore
         var wingetIds = definition.Applications.Where(x => ids.Contains(x.Id))
             .Select(x => x.WingetId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (wingetIds.Count != ids.Count) throw new InvalidDataException("La selección contiene aplicaciones ajenas al pack.");
-        lock (_gate)
-        {
-            var snapshot = _current?.Snapshot;
-            var availability = Availability(snapshot);
-            return new(definition.Revision, snapshot?.Commit, snapshot?.SyncedAtUtc, availability,
-                availability == PackManifestAvailability.Current ? snapshot!.Manifests.Where(x => wingetIds.Contains(x.WingetId)).ToList() : []);
-        }
+        PackManifestSnapshot? snapshot;
+        lock (_gate) snapshot = _current?.Snapshot;
+        var availability = Availability(snapshot);
+        bool include = request.IncludeDependencies && snapshot?.IncludesDependencies == true;
+        List<PackManifest> manifests = availability != PackManifestAvailability.Current ? []
+            : include ? PackManifestSelection.Reachable(snapshot!.Manifests, wingetIds)
+            : snapshot!.Manifests.Where(x => wingetIds.Contains(x.WingetId)).ToList();
+        return new(definition.Revision, snapshot?.Commit, snapshot?.SyncedAtUtc, availability, manifests, include);
     }
 
     public PackManifestSnapshot Import(PackCatalogStore catalog, PackManifestImport import)
@@ -69,7 +71,8 @@ public sealed class PackManifestStore
         long yamlBytes = 0;
         foreach (var manifest in import.Manifests)
         {
-            if (manifest is null || !ids.Contains(manifest.WingetId) || string.IsNullOrWhiteSpace(manifest.Version) ||
+            if (manifest is null || string.IsNullOrEmpty(manifest.WingetId) || !ManifestPolicy.IsPackageId(manifest.WingetId) ||
+                (!import.IncludesDependencies && !ids.Contains(manifest.WingetId)) || string.IsNullOrWhiteSpace(manifest.Version) ||
                 manifest.Version.Length > 128 || manifest.Version.Any(char.IsControl) ||
                 !versions.Add((manifest.WingetId.ToUpperInvariant(), manifest.Version)) || string.IsNullOrEmpty(manifest.Yaml))
                 throw new InvalidDataException("Paquete o versión de manifiesto no válido.");
@@ -84,6 +87,15 @@ public sealed class PackManifestStore
             }
             catch (YamlException ex) { throw new InvalidDataException("Manifiesto YAML no válido.", ex); }
         }
+        if (import.IncludesDependencies)
+        {
+            try
+            {
+                if (PackManifestSelection.Reachable(import.Manifests, ids).Count != import.Manifests.Count)
+                    throw new InvalidDataException("La copia contiene paquetes ajenos al pack y a sus requisitos.");
+            }
+            catch (YamlException ex) { throw new InvalidDataException("Manifiesto YAML no válido.", ex); }
+        }
 
         return catalog.AtRevision(import.Revision, _ =>
         {
@@ -91,7 +103,7 @@ public sealed class PackManifestStore
             {
                 if (import.Generation != (_current?.Generation ?? Guid.Empty)) throw new ManifestImportConflictException();
                 var snapshot = new PackManifestSnapshot(import.Revision, import.Commit, _clock.GetUtcNow(),
-                    PackManifestAvailability.Current, [.. import.Manifests]);
+                    PackManifestAvailability.Current, [.. import.Manifests], import.IncludesDependencies);
                 var next = new SavedSnapshot(Guid.NewGuid(), snapshot);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(next, Json);
                 if (bytes.Length > PackManifestLimits.MaximumBytes)

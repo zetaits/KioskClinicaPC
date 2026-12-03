@@ -113,19 +113,14 @@ public sealed class PackManifestTests : IDisposable
         var pack = catalog.Definition().ForExecution();
         var manifest = Manifest("Vendor.App", "1");
         var snapshot = new PackManifestSnapshot(pack.Revision, Commit, _clock.GetUtcNow(), PackManifestAvailability.Current, [manifest]);
-        Assert.Equal("Microsoft.VCRedist.2015+.x64", ManifestPolicy.VisualCppDependency(manifest.Yaml, "x64", "msi"));
-        Assert.Equal("Microsoft.VCRedist.2015+.x86", ManifestPolicy.VisualCppDependency(manifest.Yaml, "x86", "msi"));
-        Assert.Null(ManifestPolicy.VisualCppDependency(manifest.Yaml, "arm64", "msi"));
-        Assert.Equal((ManifestPolicy.VisualCppX64, new Version(14, 0, 0, 0)),
-            ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x64", "msi"));
-        Assert.Null(ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x86", "msi"));
-        Assert.Null(ManifestPolicy.VisualCppX64Prerequisite(manifest.Yaml, "x64", "exe"));
+        Assert.Equal(new PackRequirement("Microsoft.VCRedist.2015+.x64"),
+            Assert.Single(ManifestPolicy.Requirements(manifest.Yaml, "x64", "msi").Packages));
+        Assert.Equal(new PackRequirement("Microsoft.VCRedist.2015+.x86"),
+            Assert.Single(ManifestPolicy.Requirements(manifest.Yaml, "x86", "msi").Packages));
+        Assert.Throws<InvalidDataException>(() => ManifestPolicy.Requirements(manifest.Yaml, "arm64", "msi"));
         string versioned = manifest.Yaml.Replace("PackageIdentifier: Microsoft.VCRedist.2015+.x64",
             "PackageIdentifier: Microsoft.VCRedist.2015+.x64\n      MinimumVersion: 14.52.37029");
-        Assert.Equal(ManifestPolicy.VisualCppVersion("v14.52.37029.0"),
-            ManifestPolicy.VisualCppX64Prerequisite(versioned, "x64", "msi")?.Minimum);
-        Assert.Throws<InvalidDataException>(() =>
-            ManifestPolicy.VisualCppX64Prerequisite(versioned.Replace("14.52.37029", "invalid"), "x64", "msi"));
+        Assert.Equal("14.52.37029", Assert.Single(ManifestPolicy.Requirements(versioned, "x64", "msi").Packages).Minimum);
         foreach (var evidence in new[] { Load(pack, snapshot, "wrong-sha256"), Load(pack, snapshot with { Revision = pack.Revision + 1 }) })
             Assert.Equal("ManifestSnapshotInvalid", Assert.Throws<PackManifestException>(() => evidence.RequireCurrent()).Reason);
         var offline = PackManifestEvidence.Load(new(pack, false, ManifestTransfer: new(HttpStatus: 503)), _root, _clock);
@@ -137,6 +132,79 @@ public sealed class PackManifestTests : IDisposable
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         File.WriteAllBytes(Path.Combine(_root, PackManifestTransfer.FileName), bytes);
         return PackManifestEvidence.Load(new(pack, false, ManifestTransfer: new(hash ?? Convert.ToHexString(SHA256.HashData(bytes)))), _root, _clock);
+    }
+
+    [Fact]
+    public void Manifest_requirements_follow_installer_locale_scope_and_type_and_reject_ambiguity()
+    {
+        const string yaml = """
+            InstallerType: msi
+            Scope: machine
+            Dependencies:
+              PackageDependencies:
+              - PackageIdentifier: Vendor.Default
+            Installers:
+            - Architecture: x64
+              InstallerLocale: en-US
+              Dependencies: {}
+            - Architecture: x64
+              InstallerLocale: es-ES
+              Dependencies:
+                PackageDependencies:
+                - PackageIdentifier: Vendor.Spanish
+                  MinimumVersion: 3-preview
+            - Architecture: x64
+              InstallerLocale: es-ES
+              Scope: user
+            - Architecture: x64
+              InstallerLocale: es-ES
+              InstallerType: exe
+            """;
+        Assert.Equal("Vendor.Default", Assert.Single(ManifestPolicy.Requirements(yaml, "x64", "msi", "en-US").Packages).Id);
+        Assert.Equal(new PackRequirement("Vendor.Spanish", "3-preview"),
+            Assert.Single(ManifestPolicy.Requirements(yaml, "x64", "msi", "es-ES").Packages));
+        Assert.Equal("AmbiguousRequirements", Assert.Throws<PackRequirementException>(() =>
+            ManifestPolicy.Requirements(yaml.Replace("en-US", "es-ES"), "x64", "msi", "es-ES")).Reason);
+    }
+
+    [Fact]
+    public void Manifest_selection_opt_in_contains_only_the_selected_roots_and_their_transitive_requirements()
+    {
+        var (catalog, store) = Create();
+        catalog.Add("Vendor.Other");
+        var pack = catalog.Definition();
+        var root = pack.Applications.Single(x => x.WingetId == "Vendor.App");
+        var manifests = new List<PackManifest>
+        {
+            Simple("Vendor.App", "Vendor.Runtime"), Simple("Vendor.Runtime", "Vendor.Library"),
+            Simple("Vendor.Library", "Vendor.Runtime"), Simple("Vendor.Other", "Vendor.Unrelated"), Simple("Vendor.Unrelated")
+        };
+        var input = new PackManifestImport(pack.Revision, Guid.Empty, Commit, manifests, IncludesDependencies: true);
+        Assert.Throws<InvalidDataException>(() => store.Import(catalog, input with { Manifests = [.. manifests, Simple("Vendor.Extra")] }));
+        store.Import(catalog, input);
+        Assert.Equal(["Vendor.App"], store.Select(pack, new(pack.Revision, [root.Id])).Manifests.Select(x => x.WingetId));
+        var selected = store.Select(pack, new(pack.Revision, [root.Id], IncludeDependencies: true));
+        Assert.Equal(["Vendor.App", "Vendor.Runtime", "Vendor.Library"], selected.Manifests.Select(x => x.WingetId));
+        Assert.True(selected.IncludesDependencies);
+        Assert.Equal(Commit, selected.Commit);
+        var evidence = Load(new PackDefinition(pack.Revision, [root]).ForExecution(), selected);
+        Assert.NotNull(evidence.Find("Vendor.Library", "1"));
+        Assert.Null(evidence.Find("Vendor.Other", "1"));
+
+        static PackManifest Simple(string id, string? dependency = null)
+        {
+            string yaml = $"""
+                PackageIdentifier: {id}
+                PackageVersion: 1
+                ManifestType: installer
+                InstallerType: msi
+                Scope: machine
+                Installers:
+                - Architecture: x64
+                """;
+            if (dependency is not null) yaml += $"\n  Dependencies:\n    PackageDependencies:\n    - PackageIdentifier: {dependency}";
+            return new(id, "1", yaml);
+        }
     }
 
     private (PackCatalogStore, PackManifestStore) Create()
@@ -154,5 +222,8 @@ public sealed class PackManifestTests : IDisposable
         public void Advance(TimeSpan span) => _time += span;
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
 }

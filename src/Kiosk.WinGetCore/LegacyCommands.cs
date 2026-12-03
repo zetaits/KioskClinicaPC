@@ -5,6 +5,7 @@ using System.Text.Json;
 using static Kiosk.SetupHelper.PackState;
 
 using KioskClinicaPC.Core.Sync;
+using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
@@ -158,6 +159,7 @@ internal static class LegacyCommands
         var ids = Enumerable.Range(0, request.GetInt("Selection", "Count")).Select(i => request.Get("Selection", $"Id{i}")).ToHashSet();
         if (ids.Count == 0 || ids.Any(id => !catalog.Applications.Any(x => x.Id == id))) throw new InvalidDataException("Selección de aplicaciones no válida.");
         var previous = ReadPending();
+        PackResumePolicy.CheckAuxiliaryGuard(ReadLastRun());
         if (resume == null && request.Get("Setup", "Resume") == "1" && previous != null)
         {
             resume = previous;

@@ -48,14 +48,27 @@ motivo. Un fallo de la VPS o la falta de una copia utilizable deja las aplicacio
 afectadas pendientes. La instalación parcial requiere autorización del usuario.
 Un instalador activo o de resultado incierto detiene la cola.
 
-Si falta instalar LibreOffice y su manifiesto validado declara Visual C++ x64,
-el trabajador comprueba la versión del Redistributable en el registro del
-equipo. Si falta o no alcanza el mínimo del manifiesto, lo instala una vez
-desde el origen oficial WinGet, en silencio y sin reinicio automático, antes
-de iniciar la cola. WinGet conserva sus comprobaciones de dependencias y hash
-al instalar LibreOffice. El diagnóstico registra Visual C++ y LibreOffice por
-separado. Un fallo confirmado de Visual C++ queda en el resultado de LibreOffice
-y permite continuar con las demás aplicaciones.
+Desde 1.5.17 se leen los requisitos del instalador aplicable por versión,
+arquitectura, tipo, ámbito e idioma. Si dos entradas compatibles declaran
+requisitos distintos y WinGet no permite identificarlas, la aplicación queda
+pendiente y el resultado indica la ambigüedad.
+
+WinGet compara la versión instalada para todo el equipo con el mínimo de cada
+aplicación. Si falta un paquete requerido, la cola prioriza su instalación
+silenciosa desde el origen oficial con un manifiesto compatible. Una vez
+verificado, admite a las aplicaciones que lo esperan. Un requisito compartido
+se instala una sola vez, incluso si también está seleccionado. Los auxiliares
+quedan fuera del total de aplicaciones. WinGet sigue comprobando los hashes y
+el trabajador gestiona las dependencias de forma explícita.
+
+Las características de Windows se consultan una vez cuando aparecen en algún
+manifiesto aplicable. Si hay una deshabilitada, una biblioteca o una dependencia
+externa sin verificar, o un paquete incompatible, ausente de la copia o
+circular, el resultado explica qué queda pendiente. Las aplicaciones
+independientes pueden avanzar. El diagnóstico identifica quién pidió cada
+requisito, el mínimo declarado y el resultado. Un éxito verificado con aviso
+de reinicio permite continuar. Si el instalador exige reiniciar para continuar,
+las aplicaciones afectadas se pueden reanudar después de reiniciar Windows.
 
 Si la URL sin versión del MSI empresarial de Chrome se adelanta al manifiesto y WinGet
 detecta un hash distinto, el asistente usa la descarga oficial firmada y comprueba
@@ -101,8 +114,11 @@ menos 1000 entradas válidas, 100 elegibles y ausencia de IDs duplicados.
 El workflow **WinGet pack manifests** se ejecuta cada hora en Linux y se puede
 lanzar con **Run workflow**. Lee los IDs del pack en la VPS con
 `X-Release-Publish-Key`, extrae los YAML de instalador de un commit concreto de
-`microsoft/winget-pkgs` e importa todas las versiones encontradas para esos IDs.
-WinGet descarga los instaladores y dependencias desde los orígenes oficiales.
+`microsoft/winget-pkgs` e importa las versiones encontradas para esos IDs y
+para los paquetes que sus manifiestos requieren directa o indirectamente.
+La API incluye esos requisitos solo cuando el asistente los solicita y limita
+la respuesta a su selección. Las solicitudes anteriores siguen recibiendo los
+manifiestos de las aplicaciones seleccionadas.
 
 En **Aplicaciones** se muestra la fecha UTC de la última sincronización correcta
 y se identifica cada aplicación pendiente de su primera copia. A las 3 horas
@@ -114,7 +130,8 @@ una vez.
 
 Para el primer despliegue, actualiza la VPS, comprueba `/health/ready`, lanza el
 workflow manualmente y revisa que **Aplicaciones** muestre una sincronización
-reciente y cubra todo el pack. Después publica la candidata privada del asistente.
+reciente y cubra todo el pack. La publicación de 1.5.17 exige que la copia de
+la VPS incluya los requisitos. Después publica la candidata privada del asistente.
 
 Para distribuir el asistente, seguir únicamente el
 [procedimiento de publicación](ASISTENTE-EQUIPOS.md#publicación-activación-y-recuperación).

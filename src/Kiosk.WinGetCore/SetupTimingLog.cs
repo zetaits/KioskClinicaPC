@@ -6,7 +6,7 @@ using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
-internal enum SetupPhase { Bootstrap, CatalogRefresh, Preflight, Install, Verification, Queued, Download, NativeInstall, PostInstall, PackExecution, PackTotal }
+internal enum SetupPhase { Bootstrap, CatalogRefresh, Preflight, Install, Verification, Queued, Download, NativeInstall, PostInstall, PackExecution, PackTotal, PackPreflight }
 
 /// <summary>Local timings only: no exception text, HTTP data or credentials.</summary>
 internal sealed class SetupTimingLog(string path, Action<PackDiagnosticEvent>? report = null)

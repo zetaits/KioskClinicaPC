@@ -15,23 +15,18 @@ public interface IPackDeferredBackend
     Task<PackNativeResult> ExecuteDeferred(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct);
 }
 
-public interface IPackPrerequisiteBackend
-{
-    bool CanPreparePrerequisite(PackItemResult item);
-    Task<PackNativeResult> PreparePrerequisite(PackItemResult item, string logs, Action starting, CancellationToken ct);
-}
-
 /// <summary>Checks the entire immutable selection before installing. Never retries an ambiguous native install.</summary>
 public static class PackExecution
 {
     public static async Task<bool> Run(PackRun run, IPackBackend engine, string logs,
         Action<PackRun>? changed, Action<PackRun> save, bool preflight, CancellationToken ct,
         Func<Task<bool>>? beforeInstall = null, bool allowPartial = false, TimeSpan? preflightTimeout = null,
-        PackExecutionOptions? options = null, Action<TimeSpan>? executionTiming = null)
+        PackExecutionOptions? options = null, Action<TimeSpan>? executionTiming = null, Action<TimeSpan>? preflightTiming = null)
     {
         options ??= new();
         if (options.MaxInFlight is < 1 or > 5 || options.NativeTimeout <= TimeSpan.Zero || options.VerificationTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options));
+        long checkingStarted = Stopwatch.GetTimestamp();
         bool blocked = false;
         foreach (var item in run.Items)
         {
@@ -42,7 +37,7 @@ public static class PackExecution
             if (item.WaitingForPrerequisiteReboot && sameBoot)
             {
                 item.State = PackItemState.Pending;
-                item.Message = PackRun.LibreOfficeRestartMessage;
+                item.Message = PackRun.RestartToContinueMessage;
                 changed?.Invoke(run.Copy());
                 continue;
             }
@@ -87,7 +82,19 @@ public static class PackExecution
             }
             changed?.Invoke(run.Copy());
         }
+        PackRequirementGraph? graph = null;
+        if (!preflight && engine is IPackRequirementBackend requirements &&
+            !run.Items.Any(item => item.RequiresRebootBeforeRetry) &&
+            run.Items.Any(item => item.State == PackItemState.Pending && !item.WaitingForPrerequisiteReboot &&
+                (item.RequirementError is not null || item.Requirements.Any)))
+        {
+            graph = await PackRequirementGraph.Build(run, requirements, logs, ct);
+            changed?.Invoke(run.Copy());
+        }
         if (!preflight) save(run.Copy());
+        preflightTiming?.Invoke(Stopwatch.GetElapsedTime(checkingStarted));
+        if (run.AuxiliaryItems.Any(item => item.RequiresRebootBeforeRetry) || graph is not null &&
+            run.Items.Any(item => item.RequiresRebootBeforeRetry)) return false;
         if (preflight) return !blocked;
         // Partial runs only skip definite preflight failures. An active or uncertain native installer still blocks the entire queue.
         if (blocked && (!allowPartial || run.Items.Any(x => x.RequiresRebootBeforeRetry) ||
@@ -96,66 +103,32 @@ public static class PackExecution
         long start = Stopwatch.GetTimestamp();
         try
         {
-            if (engine is IPackPrerequisiteBackend prerequisites &&
-                !await PreparePrerequisites(run, prerequisites, logs, changed, save, ct)) return false;
-            return await Pipeline(run, engine, logs, changed, save, options, ct);
+            return await Pipeline(run, engine, logs, changed, save, options, graph, ct);
         }
         finally { executionTiming?.Invoke(Stopwatch.GetElapsedTime(start)); }
-    }
-
-    private static async Task<bool> PreparePrerequisites(PackRun run, IPackPrerequisiteBackend engine, string logs,
-        Action<PackRun>? changed, Action<PackRun> save, CancellationToken ct)
-    {
-        foreach (var item in run.Items.Where(i => i.State == PackItemState.Pending && !i.WaitingForPrerequisiteReboot && engine.CanPreparePrerequisite(i)))
-        {
-            if (ct.IsCancellationRequested) return false;
-            var result = await engine.PreparePrerequisite(item.Copy(), logs, () =>
-            {
-                item.State = PackItemState.Installing;
-                item.NativeInstallSucceeded = false;
-                item.LastAttemptBootTimeUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
-                item.Message = "Preparando Visual C++ x64 para LibreOffice…";
-                save(run.Copy());
-                changed?.Invoke(run.Copy());
-            }, ct);
-            item.RebootRequired |= result.RebootRequired;
-            item.State = result.Disposition switch
-            {
-                PackNativeDisposition.Failed => PackItemState.Failed,
-                PackNativeDisposition.Uncertain => PackItemState.VerificationPending,
-                _ => PackItemState.Pending
-            };
-            item.WaitingForPrerequisiteReboot = result.Disposition == PackNativeDisposition.RestartToContinue;
-            item.RequiresRebootBeforeRetry = result.Disposition == PackNativeDisposition.Uncertain;
-            if (item.WaitingForPrerequisiteReboot || item.RequiresRebootBeforeRetry)
-                item.LastAttemptBootTimeUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
-            item.Message = result.Message;
-            save(run.Copy());
-            changed?.Invoke(run.Copy());
-            if (item.RequiresRebootBeforeRetry || ct.IsCancellationRequested) return false;
-        }
-        return true;
     }
 
     private sealed record Update(int Index, PackProgress? Progress = null, PackNativeResult? Native = null,
         PackVerificationResult? Verification = null, bool Stop = false);
 
     private static async Task<bool> Pipeline(PackRun run, IPackBackend engine, string logs,
-        Action<PackRun>? changed, Action<PackRun> save, PackExecutionOptions options, CancellationToken ct)
+        Action<PackRun>? changed, Action<PackRun> save, PackExecutionOptions options, PackRequirementGraph? graph, CancellationToken ct)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var updates = Channel.CreateUnbounded<Update>(new() { SingleReader = true });
         using var cancellation = ct.Register(() => updates.Writer.TryWrite(new(-1, Stop: true)));
-        var pending = new Queue<int>(Enumerable.Range(0, run.Items.Count).Where(i =>
-            run.Items[i].State == PackItemState.Pending && !run.Items[i].WaitingForPrerequisiteReboot)
-            .OrderBy(i => run.Items[i].Application.Order).ThenBy(i => i));
+        var work = run.Items.Concat(run.AuxiliaryItems.Where(x => graph?.IsAuxiliaryWork(x) == true)).ToList();
+        var pending = Enumerable.Range(0, work.Count).Where(i =>
+            work[i].State == PackItemState.Pending && !work[i].WaitingForPrerequisiteReboot)
+            .OrderByDescending(i => graph?.IsRequired(work[i]) == true)
+            .ThenBy(i => work[i].Application.Order).ThenBy(i => i).ToList();
         var native = new HashSet<int>();
         var verification = new Queue<int>();
         int? verifying = null;
         int inFlight = 0;
         var lastProgress = new Dictionary<int, long>();
         var tasks = new List<Task>();
-        var deferred = new List<int>();
+        var deferred = new Queue<int>();
         void Publish(bool persist)
         {
             // Consumers may dispatch asynchronously or retain snapshots. Never expose the mutable run.
@@ -168,11 +141,14 @@ public static class PackExecution
             {
                 // Process already available outcomes before admitting more native work.
                 if (updates.Reader.TryPeek(out _)) break;
-                int index = pending.Dequeue();
-                var item = run.Items[index];
+                int index = pending.FirstOrDefault(i => graph?.CanRun(work[i]) != false, -1);
+                if (index < 0) break;
+                pending.Remove(index);
+                var item = work[index];
                 item.State = PackItemState.Installing; item.Phase = PackItemPhase.Queued;
                 item.NativeInstallSucceeded = false; item.Message = "En cola de WinGet";
                 item.LastAttemptBootTimeUtc = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+                graph?.Starting(item);
                 Publish(true); // Crash protection precedes the COM call, including queued downloads.
                 native.Add(index); inFlight++;
                 tasks.Add(Execute(index, item.Copy()));
@@ -182,7 +158,7 @@ public static class PackExecution
         {
             if (verifying is not null || verification.Count == 0) return;
             int index = verification.Dequeue(); verifying = index;
-            var item = run.Items[index]; item.Phase = PackItemPhase.Verifying;
+            var item = work[index]; item.Phase = PackItemPhase.Verifying;
             item.Message = "Verificando versión y ámbito…"; Publish(true);
             tasks.Add(Check(index, item.Copy()));
         }
@@ -235,14 +211,69 @@ public static class PackExecution
             finally { if (check is { IsCompleted: false }) _ = Observe(check); }
             updates.Writer.TryWrite(new(index, Verification: result));
         }
+        async Task RunDeferred(int index, IPackDeferredBackend fallback)
+        {
+        var item = work[index];
+        item.State = PackItemState.Installing; item.Phase = PackItemPhase.Downloading;
+        item.Message = "Descargando instalador oficial…"; Publish(true);
+        PackNativeResult result;
+        try
+        {
+            result = await fallback.ExecuteDeferred(item.Copy(), Path.Combine(logs, item.Application.Id + ".log"),
+                progress => { item.Phase = progress.Phase; item.Message = progress.Message; Publish(true); }, ct);
+        }
+        catch (Exception ex)
+        {
+            result = new(PackNativeDisposition.Failed,
+                ex is OperationCanceledException ? "Descarga cancelada." : "No se pudo preparar el instalador oficial.");
+        }
+        item.RebootRequired |= result.RebootRequired;
+        item.Message = result.Message; item.Phase = null;
+        if (result.Disposition == PackNativeDisposition.Succeeded)
+        {
+            item.NativeInstallSucceeded = true; item.State = PackItemState.VerificationPending;
+            item.Phase = PackItemPhase.Verifying; item.Message = "Verificando versión y ámbito…"; Publish(true);
+            using var verifyTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            verifyTimeout.CancelAfter(options.VerificationTimeout ?? TimeSpan.FromMinutes(2));
+            try
+            {
+                var verified = await engine.Verify(item.Copy(), Path.Combine(logs, item.Application.Id + ".log"), verifyTimeout.Token)
+                    .WaitAsync(verifyTimeout.Token);
+                item.State = verified.Verified ? PackItemState.Succeeded : PackItemState.VerificationPending;
+                item.InstalledVersion = verified.InstalledVersion; item.Message = verified.Message;
+                item.RequiresRebootBeforeRetry = !verified.Verified;
+            }
+            catch (Exception)
+            {
+                item.State = PackItemState.VerificationPending;
+                item.Message = "El instalador terminó, pero no se pudo verificar Chrome. Revisa antes de reintentar.";
+                item.RequiresRebootBeforeRetry = true;
+            }
+        }
+        else if (result.Disposition == PackNativeDisposition.Uncertain)
+        {
+            item.State = PackItemState.VerificationPending; item.RequiresRebootBeforeRetry = true;
+            stop.Cancel();
+        }
+        else { item.State = PackItemState.Failed; item.RequiresRebootBeforeRetry = false; }
+        item.Phase = null; Publish(true);
+        }
         try
         {
             Fill();
-            while (inFlight > 0 || (!stop.IsCancellationRequested && pending.Count > 0))
+            while (true)
             {
+                if (inFlight == 0 && !updates.Reader.TryPeek(out _))
+                {
+                    if (stop.IsCancellationRequested || engine is not IPackDeferredBackend fallback || !deferred.TryDequeue(out int next))
+                        break;
+                    await RunDeferred(next, fallback);
+                    Fill();
+                    continue;
+                }
                 var update = await updates.Reader.ReadAsync();
                 if (update.Stop) { stop.Cancel(); continue; }
-                var item = run.Items[update.Index];
+                var item = work[update.Index];
                 if (update.Progress is { } progress && native.Contains(update.Index))
                 {
                     if (item.Phase is { } phase && progress.Phase < phase) continue;
@@ -272,7 +303,7 @@ public static class PackExecution
                             item.State = PackItemState.Pending; item.RequiresRebootBeforeRetry = false; inFlight--; break;
                         case PackNativeDisposition.Deferred:
                             item.State = PackItemState.Pending; item.RequiresRebootBeforeRetry = false;
-                            deferred.Add(update.Index); inFlight--; break;
+                            deferred.Enqueue(update.Index); inFlight--; break;
                         case PackNativeDisposition.RestartToContinue:
                             item.State = PackItemState.Pending; item.WaitingForPrerequisiteReboot = true;
                             item.RequiresRebootBeforeRetry = false; inFlight--; break;
@@ -291,66 +322,16 @@ public static class PackExecution
                 }
                 StartVerification(); Fill();
             }
-            await Task.WhenAll(tasks);
-            if (!stop.IsCancellationRequested && engine is IPackDeferredBackend fallback)
+            foreach (int index in deferred)
             {
-                foreach (int index in deferred)
-                {
-                    if (stop.IsCancellationRequested) break;
-                    var item = run.Items[index];
-                    item.State = PackItemState.Installing; item.Phase = PackItemPhase.Downloading;
-                    item.Message = "Descargando instalador oficial…"; Publish(true);
-                    PackNativeResult result;
-                    try
-                    {
-                        result = await fallback.ExecuteDeferred(item.Copy(), Path.Combine(logs, item.Application.Id + ".log"),
-                            progress => { item.Phase = progress.Phase; item.Message = progress.Message; Publish(true); }, ct);
-                    }
-                    catch (Exception ex)
-                    {
-                        result = new(PackNativeDisposition.Failed,
-                            ex is OperationCanceledException ? "Descarga cancelada." : "No se pudo preparar el instalador oficial.");
-                    }
-                    item.RebootRequired |= result.RebootRequired;
-                    item.Message = result.Message; item.Phase = null;
-                    if (result.Disposition == PackNativeDisposition.Succeeded)
-                    {
-                        item.NativeInstallSucceeded = true; item.State = PackItemState.VerificationPending;
-                        item.Phase = PackItemPhase.Verifying; item.Message = "Verificando versión y ámbito…"; Publish(true);
-                        using var verifyTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        verifyTimeout.CancelAfter(options.VerificationTimeout ?? TimeSpan.FromMinutes(2));
-                        try
-                        {
-                            var verified = await engine.Verify(item.Copy(), Path.Combine(logs, item.Application.Id + ".log"), verifyTimeout.Token)
-                                .WaitAsync(verifyTimeout.Token);
-                            item.State = verified.Verified ? PackItemState.Succeeded : PackItemState.VerificationPending;
-                            item.InstalledVersion = verified.InstalledVersion; item.Message = verified.Message;
-                            item.RequiresRebootBeforeRetry = !verified.Verified;
-                        }
-                        catch (Exception)
-                        {
-                            item.State = PackItemState.VerificationPending;
-                            item.Message = "El instalador terminó, pero no se pudo verificar Chrome. Revisa antes de reintentar.";
-                            item.RequiresRebootBeforeRetry = true;
-                        }
-                    }
-                    else if (result.Disposition == PackNativeDisposition.Uncertain)
-                    {
-                        item.State = PackItemState.VerificationPending; item.RequiresRebootBeforeRetry = true;
-                        stop.Cancel();
-                    }
-                    else { item.State = PackItemState.Failed; item.RequiresRebootBeforeRetry = false; }
-                    item.Phase = null; Publish(true);
-                }
-            }
-            else foreach (int index in deferred)
-            {
-                run.Items[index].State = stop.IsCancellationRequested ? PackItemState.Pending : PackItemState.Failed;
-                run.Items[index].Message = stop.IsCancellationRequested
+                work[index].State = stop.IsCancellationRequested ? PackItemState.Pending : PackItemState.Failed;
+                work[index].Message = stop.IsCancellationRequested
                     ? "Cancelado antes de iniciar el instalador alternativo."
                     : "No hay instalador alternativo disponible.";
                 Publish(true);
             }
+            graph?.Finish();
+            if (graph is not null) Publish(true);
             return !ct.IsCancellationRequested && run.Complete;
         }
         finally
@@ -368,6 +349,9 @@ public static class PackExecution
     private static void Apply(PackItemResult source, PackItemResult target)
     {
         target.Application = source.Application;
+        target.Requirements = source.Requirements;
+        target.ValidatedInstaller = source.ValidatedInstaller;
+        target.RequirementError = source.RequirementError;
         target.ResolveLatest = source.ResolveLatest;
         target.ResolvedChannel = source.ResolvedChannel;
         target.ResolutionNote = source.ResolutionNote;

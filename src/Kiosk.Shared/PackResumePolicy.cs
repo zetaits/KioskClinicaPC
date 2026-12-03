@@ -3,16 +3,35 @@ namespace KioskClinicaPC.Equipment;
 
 public static class PackResumePolicy
 {
+    public static bool IsSameBoot(PackRun run, PackItemResult item) =>
+        Math.Abs((DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64) -
+            (item.LastAttemptBootTimeUtc ?? run.HostBootTimeUtc)).TotalMinutes) < 1;
+
+    private static bool Uncertain(PackItemResult item) => item.RequiresRebootBeforeRetry ||
+        item.State is PackItemState.Installing or PackItemState.VerificationPending;
+
+    public static void CheckAuxiliaryGuard(PackRun? previous)
+    {
+        if (previous?.AuxiliaryItems.Any(item => Uncertain(item) && IsSameBoot(previous, item)) == true)
+            throw new NativeStateException("Hay una instalación anterior de un requisito sin verificar. Reinicia manualmente antes de iniciar otra cola.");
+    }
+
     public static PackRun Create(PackCatalog snapshot, PackRun? previous, bool resume)
     {
-        static bool Uncertain(PackItemResult item) => item.RequiresRebootBeforeRetry || item.State is PackItemState.Installing or PackItemState.VerificationPending;
-        DateTime boot = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
-        bool SameBoot(PackItemResult item) => Math.Abs((boot - (item.LastAttemptBootTimeUtc ?? previous!.HostBootTimeUtc)).TotalMinutes) < 1;
-        if (previous?.Items.Any(item => Uncertain(item) && SameBoot(item) && !snapshot.Applications.Any(a => a.WingetId == item.Application.WingetId)) == true)
+        bool SameBoot(PackItemResult item) => IsSameBoot(previous!, item);
+        bool Selected(PackItemResult item) => snapshot.Applications.Any(a =>
+            StringComparer.OrdinalIgnoreCase.Equals(a.WingetId, item.Application.WingetId));
+        CheckAuxiliaryGuard(previous);
+        if (previous?.Items.Any(item => Uncertain(item) && SameBoot(item) && !Selected(item)) == true)
             throw new NativeStateException("Hay un instalador anterior sin verificar fuera de esta selección. Reinicia manualmente antes de iniciar otra cola.");
-        return new PackRun { CatalogRevision = snapshot.Revision, Definition = snapshot.Definition, Items = snapshot.Applications.Select(app =>
+        return new PackRun { CatalogRevision = snapshot.Revision, Definition = snapshot.Definition,
+            AuxiliaryItems = previous?.AuxiliaryItems
+                .Concat(previous.Items.Where(x => x.WaitingForPrerequisiteReboot && !Selected(x)))
+                .Where(SameBoot).Select(x => x.Copy()).ToList() ?? [],
+            Items = snapshot.Applications.Select(app =>
         {
-            var old = previous?.Items.Find(x => x.Application.WingetId == app.WingetId);
+            var old = previous?.Items.Concat(previous.AuxiliaryItems)
+                .FirstOrDefault(x => StringComparer.OrdinalIgnoreCase.Equals(x.Application.WingetId, app.WingetId));
             bool sameVersion = old?.Application.PinnedVersion == app.PinnedVersion;
             bool keepVerified = snapshot.Definition is not null && resume && old?.Verified == true && !string.IsNullOrWhiteSpace(old.Application.PinnedVersion);
             return new PackItemResult { Application = keepVerified ? app with { PinnedVersion = old!.Application.PinnedVersion } : app with { },

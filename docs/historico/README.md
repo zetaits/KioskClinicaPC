@@ -6,6 +6,7 @@ Para operar el sistema, usar el [índice de guías actuales](../README.md).
 
 | Documento | Alcance |
 | --- | --- |
+| [Requisitos del pack y asistente 1.5.17](VERIFICACION-ASISTENTE-1.5.17.md) | Validación local, piloto limpio y estado de publicación. |
 | [Visual C++ x64 y asistente 1.5.16](VERIFICACION-ASISTENTE-1.5.16.md) | Preparación previa para LibreOffice, validación y estado de publicación. |
 | [Manifiestos WinGet y asistente 1.5.15](VERIFICACION-ASISTENTE-1.5.15.md) | VPS desplegada, primera sincronización y candidata privada importada. Piloto y activación pendientes. |
 | [Diagnósticos del pack](VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md) | Compilación y pruebas locales del envío, consulta, descarga y retención. Despliegue y piloto pendientes. |

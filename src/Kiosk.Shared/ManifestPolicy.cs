@@ -1,19 +1,21 @@
 using System.IO;
 using System.Text.RegularExpressions;
+using KioskClinicaPC.Core.Sync;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
-using Version = System.Version;
 
 namespace Kiosk.SetupHelper;
 
 /// <summary>WinGet's API doesn't expose InstallModes. Validate the official manifest, not guessed EXE flags.</summary>
 public static class ManifestPolicy
 {
-    public const string VisualCppX64 = "Microsoft.VCRedist.2015+.x64";
+    public static bool IsPackageId(string id) =>
+        Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9._+-]{1,199}\z") && !id.Contains("..") && !id.EndsWith('.');
+
     public static string RelativeDirectory(string id, string version)
     {
-        if (!Regex.IsMatch(id, "^[A-Za-z0-9][A-Za-z0-9._+-]{1,199}$") || version is "." or ".." || version.IndexOfAny(['/', '\\', '\r', '\n']) >= 0)
+        if (!IsPackageId(id) || version is "." or ".." || version.IndexOfAny(['/', '\\', '\r', '\n']) >= 0)
             throw new InvalidDataException("Identificador o versión no válido.");
         return "manifests/" + char.ToLowerInvariant(id[0]) + "/" + id.Replace('.', '/') + "/" + version;
     }
@@ -41,20 +43,14 @@ public static class ManifestPolicy
             installers.Children.All(node => node is YamlMappingNode);
     }
 
-    public static bool SupportsSilentMachine(string yaml, string? architecture = null, string? installerType = null)
+    public static bool SupportsSilentMachine(string yaml, string? architecture = null, string? installerType = null,
+        string? locale = null, string? archiveType = null)
     {
         var root = Parse(yaml);
         if (root is null) return false;
         var installers = Node(root, "Installers") as YamlSequenceNode;
         IEnumerable<YamlMappingNode> candidates = installers == null ? [root] : installers.Children.OfType<YamlMappingNode>();
-        var applicable = candidates.Where(installer =>
-        {
-            string Value(string name) => ((Node(installer, name) ?? Node(root, name)) as YamlScalarNode)?.Value ?? "";
-            string type = Value("NestedInstallerType"); if (type == "") type = Value("InstallerType");
-            return Value("Scope") == "machine" &&
-                (architecture == null || Value("Architecture").Equals(architecture, StringComparison.OrdinalIgnoreCase)) &&
-                (installerType == null || type.Equals(installerType, StringComparison.OrdinalIgnoreCase));
-        }).ToList();
+        var applicable = candidates.Where(x => Applicable(root, x, architecture, installerType, locale, archiveType)).ToList();
         return applicable.Count > 0 && applicable.All(installer =>
         {
             YamlNode? Field(string name) => Node(installer, name) ?? Node(root, name);
@@ -71,49 +67,86 @@ public static class ManifestPolicy
             return Field("InstallerSwitches") is YamlMappingNode switches && Node(switches, "Silent") is YamlScalarNode { Value.Length: > 0 };
         });
     }
-    public static string? VisualCppDependency(string yaml, string architecture, string installerType)
+    private static bool Applicable(YamlMappingNode root, YamlMappingNode installer, string? architecture,
+        string? installerType, string? locale, string? archiveType)
     {
-        var ids = VisualCppDependencies(yaml, architecture, installerType)
-            .Select(package => Scalar(package, "PackageIdentifier")).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return ids.Length == 1 ? ids[0] : null;
+        string Value(string name) => ((Node(installer, name) ?? Node(root, name)) as YamlScalarNode)?.Value ?? "";
+        string outerType = Value("InstallerType");
+        string type = Value("NestedInstallerType") is { Length: > 0 } nested ? nested : outerType;
+        return Value("Scope") == "machine" &&
+            (architecture is null || Value("Architecture").Equals(architecture, StringComparison.OrdinalIgnoreCase)) &&
+            (installerType is null || type.Equals(installerType, StringComparison.OrdinalIgnoreCase)) &&
+            (archiveType is null || outerType.Equals(archiveType, StringComparison.OrdinalIgnoreCase)) &&
+            (locale is null || Value("InstallerLocale").Equals(locale, StringComparison.OrdinalIgnoreCase));
     }
 
-    public static (string Id, Version Minimum)? VisualCppX64Prerequisite(string yaml, string architecture, string installerType)
+    public static PackRequirements Requirements(string yaml, string architecture, string installerType,
+        string? locale = null, string? archiveType = null)
     {
-        Version? minimum = null;
-        foreach (var package in VisualCppDependencies(yaml, architecture, installerType))
-        {
-            if (!Scalar(package, "PackageIdentifier").Equals(VisualCppX64, StringComparison.OrdinalIgnoreCase)) continue;
-            var field = Node(package, "MinimumVersion");
-            var version = field is null ? new Version(14, 0, 0, 0) : VisualCppVersion(Scalar(package, "MinimumVersion"))
-                ?? throw new InvalidDataException("La versión mínima de Visual C++ x64 no es válida.");
-            if (minimum is null || version > minimum) minimum = version;
-        }
-        return minimum is null ? null : (VisualCppX64, minimum);
+        var root = Parse(yaml) ?? throw new InvalidDataException("Manifiesto no válido.");
+        var matches = Installers(root).Where(x => Applicable(root, x, architecture, installerType, locale, archiveType))
+            .Select(x => EffectiveRequirements(root, x)).ToList();
+        if (matches.Count == 0) throw new InvalidDataException("El manifiesto no identifica el instalador aplicable.");
+        var first = matches[0];
+        if (matches.Skip(1).Any(x =>
+            !first.Packages.Select(PackageKey).ToHashSet().SetEquals(x.Packages.Select(PackageKey)) ||
+            !Equal(first.WindowsFeatures, x.WindowsFeatures) || !Equal(first.WindowsLibraries, x.WindowsLibraries) ||
+            !Equal(first.External, x.External)))
+            throw new PackRequirementException("AmbiguousRequirements", "Los instaladores compatibles declaran requisitos distintos y WinGet no los distingue.");
+        return first;
+
+        static (string, string?) PackageKey(PackRequirement package) => (package.Id.ToUpperInvariant(), package.Minimum);
+        static bool Equal(IEnumerable<string> a, IEnumerable<string> b) =>
+            a.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b);
     }
 
-    public static Version? VisualCppVersion(string? value) =>
-        Version.TryParse(value?.TrimStart('v', 'V'), out var version)
-            ? new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision)) : null;
-
-    private static IEnumerable<YamlMappingNode> VisualCppDependencies(string yaml, string architecture, string installerType)
+    public static IEnumerable<string> ReferencedPackages(string yaml)
     {
-        var root = Parse(yaml);
-        if (root is null || Node(root, "Installers") is not YamlSequenceNode installers) yield break;
-        foreach (var installer in installers.Children.OfType<YamlMappingNode>())
+        var root = Parse(yaml) ?? throw new InvalidDataException("Manifiesto no válido.");
+        return Installers(root).SelectMany(x => EffectiveRequirements(root, x).Packages)
+            .Select(x => x.Id).Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static IEnumerable<YamlMappingNode> Installers(YamlMappingNode root) =>
+        Node(root, "Installers") is YamlSequenceNode installers ? installers.Children.OfType<YamlMappingNode>() : [root];
+
+    private static PackRequirements EffectiveRequirements(YamlMappingNode root, YamlMappingNode installer)
+    {
+        var local = ReadRequirements(Node(installer, "Dependencies"));
+        return local.Any || root == installer ? local : ReadRequirements(Node(root, "Dependencies"));
+    }
+
+    private static bool IsNull(YamlNode? node) =>
+        node is null or YamlScalarNode { Style: ScalarStyle.Plain, Value: null or "" or "~" or "null" or "Null" or "NULL" };
+
+    private static PackRequirements ReadRequirements(YamlNode? node)
+    {
+        if (IsNull(node)) return PackRequirements.Empty;
+        if (node is not YamlMappingNode dependencies || dependencies.Children.Keys.Any(x =>
+            x is not YamlScalarNode { Value: "PackageDependencies" or "WindowsFeatures" or "WindowsLibraries" or "ExternalDependencies" }))
+            throw new InvalidDataException("El manifiesto declara requisitos no reconocidos.");
+        IEnumerable<YamlNode> Entries(string key) => Node(dependencies, key) switch
         {
-            string Value(string key) => ((Node(installer, key) ?? Node(root, key)) as YamlScalarNode)?.Value ?? "";
-            string type = Value("NestedInstallerType");
-            if (type == "") type = Value("InstallerType");
-            if (Value("Scope") != "machine" || Value("Architecture") != architecture || type != installerType) continue;
-            var dependencies = (Node(installer, "Dependencies") ?? Node(root, "Dependencies")) as YamlMappingNode;
-            if (dependencies is null || Node(dependencies, "PackageDependencies") is not YamlSequenceNode packages) continue;
-            foreach (var package in packages.Children.OfType<YamlMappingNode>())
+            var value when IsNull(value) => [],
+            YamlSequenceNode entries => entries.Children,
+            _ => throw new InvalidDataException($"Lista de requisitos no válida: {key}.")
+        };
+        string[] Names(string key) => Entries(key).Select(x => x is YamlScalarNode { Value: { Length: > 0 and <= 256 } value } &&
+            !value.Any(char.IsControl) ? value : throw new InvalidDataException($"Requisito no válido: {key}.")).ToArray();
+        var packages = new List<PackRequirement>();
+        foreach (var entry in Entries("PackageDependencies"))
+        {
+            if (entry is not YamlMappingNode package || !IsPackageId(Scalar(package, "PackageIdentifier")))
+                throw new InvalidDataException("Identificador de paquete requerido no válido.");
+            string? minimum = Node(package, "MinimumVersion") switch
             {
-                string id = Scalar(package, "PackageIdentifier");
-                if (Regex.IsMatch(id, @"\AMicrosoft\.VCRedist\.[A-Za-z0-9.+-]{1,60}\z", RegexOptions.IgnoreCase)) yield return package;
-            }
+                null => null,
+                YamlScalarNode { Value: { Length: > 0 and <= 128 } value } when !value.Any(char.IsControl) => value,
+                _ => throw new InvalidDataException("Versión mínima de paquete requerido no válida.")
+            };
+            packages.Add(new(Scalar(package, "PackageIdentifier"), minimum));
         }
+        return new(packages, Names("WindowsFeatures"), Names("WindowsLibraries"), Names("ExternalDependencies"));
     }
     private static string Scalar(YamlMappingNode map, string key) => (Node(map, key) as YamlScalarNode)?.Value ?? "";
     private static YamlNode? Node(YamlMappingNode map, string key) => map.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;

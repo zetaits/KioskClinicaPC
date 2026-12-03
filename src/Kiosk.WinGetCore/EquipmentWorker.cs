@@ -63,7 +63,9 @@ internal static class EquipmentWorker
                 async () => { ready = true; Emit(new("preflight-ready", run.Items.Any(x => x.State == PackItemState.Failed)
                     ? "Se instalarÃ¡n las aplicaciones disponibles. Las que fallaron quedan pendientes." : "Todas las aplicaciones comprobadas.", run.Copy())); return await proceed.Task; }, start.AllowPartial,
                 executionTiming: duration => timings.Record(SetupPhase.PackExecution, null, DateTime.UtcNow - duration, duration,
-                    run.Complete ? "Verified" : "Incomplete")), () => run.Complete ? "Verified" : "Incomplete");
+                    run.Complete ? "Verified" : "Incomplete"),
+                preflightTiming: duration => timings.Record(SetupPhase.PackPreflight, null, DateTime.UtcNow - duration, duration, "Completed")),
+                () => run.Complete ? "Verified" : "Incomplete");
             if (!ready) Emit(new("preflight-failed", "Hay aplicaciones que no superan la comprobaciÃ³n previa.", run));
             Emit(new("result", run.Summary, run.Copy(), complete ? 0 : 2, RebootRequired: run.RebootRequired));
             return complete ? 0 : 2;

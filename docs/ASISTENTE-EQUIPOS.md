@@ -113,7 +113,7 @@ manifiesto acredita el instalador aplicable. El resultado muestra la versión
 elegida y el motivo. Una reanudación vuelve a resolver las aplicaciones
 pendientes con una nueva copia.
 
-La cola admite hasta cinco aplicaciones en curso. WinGet solapa hasta tres
+La cola admite hasta cinco paquetes en curso. WinGet solapa hasta tres
 descargas (según la capacidad del equipo) y ejecuta una sola instalación nativa.
 Una verificación independiente comprueba la versión y el ámbito mientras puede
 instalarse la siguiente aplicación. Las verificaciones se procesan de una en una;
@@ -143,18 +143,20 @@ activo; las protecciones anteriores del mismo arranque se conservan.
 
 Desde 1.5.15 el coordinador solicita una sola copia a `/api/setup/v3/manifests`,
 con 45 segundos de límite, para los IDs seleccionados y su revisión confirmada.
-La entrega al trabajador en el directorio protegido de la ejecución y le pasa su
+Desde 1.5.17 esa solicitud incluye los requisitos directos e indirectos de la
+selección. La copia se entrega al trabajador en el directorio protegido de la ejecución junto con su
 SHA-256 por el canal interno. Un cambio de revisión obliga a revisar la selección.
 Si falta un manifiesto, la copia ha caducado o falla la entrega desde la VPS, las
 aplicaciones afectadas quedan pendientes y se aplica la opción de instalación
 parcial. La versión 1.5.14 consulta los manifiestos directamente en GitHub.
 
 El informe del pack distingue una versión anterior elegida, manifiestos
-ausentes, caducados o incompatibles, y los errores HTTP de la VPS. WinGet
-`0x8A150110` indica un fallo de instalación de dependencias. Para LibreOffice
-se muestra el paquete Visual C++ Redistributable declarado para el instalador
-aplicable. Consulta el log nativo de WinGet para determinar si falló la
-descarga, la instalación o la detección de esa dependencia.
+ausentes, caducados o incompatibles, y los errores HTTP de la VPS. Los eventos
+`Prerequisite` indican la aplicación que pidió el requisito, el mínimo declarado
+y el resultado. Los auxiliares pasan por la misma cola y quedan fuera del total.
+Si el requisito exige reiniciar para continuar, las aplicaciones afectadas esperan
+al siguiente arranque. Un instalador de resultado incierto conserva la protección
+al cambiar de selección. Para `0x8A150110`, consulta el registro nativo de WinGet.
 
 Cada operación WinGet tiene un límite de 60 minutos desde su admisión, incluyendo
 la cola y la descarga. La verificación posterior tiene un límite total de dos

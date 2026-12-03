@@ -7,9 +7,8 @@ using KioskClinicaPC.Equipment;
 
 namespace Kiosk.SetupHelper;
 
-internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPrerequisiteBackend
+internal sealed partial class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackRequirementBackend
 {
-    private const string LibreOfficeId = "TheDocumentFoundation.LibreOffice";
     private readonly PackageManager _manager;
     private readonly Action<string>? _phase, _info;
     private static readonly HttpClient ManifestHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
@@ -193,13 +192,12 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
         if (evidence.Disposition == PackInstalledDisposition.Verified)
         { item.InstalledVersion = package.InstalledVersion.Version; item.State = PackItemState.AlreadyInstalled; item.Message = "Ya instalada (versión igual o superior, todo el equipo)."; return; }
         var options = Options(package, item.Application, log, item.ResolvedChannel);
-        var installer = package.GetPackageVersionInfo(options.PackageVersionId).GetApplicableInstaller(options);
-        string type = (installer.InstallerType == PackageInstallerType.Zip ? installer.NestedInstallerType : installer.InstallerType).ToString().ToLowerInvariant();
-        if (!_latest)
-        {
-            if (ManifestEvidence is { } evidenceSource) ValidateSnapshot(package, item.Application, options, evidenceSource);
-            else await _manifests.Validate(item.Application.WingetId, item.Application.PinnedVersion, installer.Architecture.ToString().ToLowerInvariant(), type, ct);
-        }
+        var traits = InstallerTraits(package, options);
+        string yaml = ManifestEvidence is { } source
+            ? ValidateSnapshot(package, item.Application, options, source)
+            : item.ValidatedManifest ?? await _manifests.Validate(item.Application.WingetId, item.Application.PinnedVersion,
+                traits.Architecture, traits.Type, ct);
+        ReadRequirements(item, yaml, traits);
         ct.ThrowIfCancellationRequested();
         item.State = PackItemState.Pending; item.Message = "Comprobación previa correcta.";
     }
@@ -213,17 +211,17 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
         _timings?.Report(entry);
     }
 
-    private static (string Architecture, string Type) InstallerTraits(CatalogPackage package, InstallOptions options)
+    private static PackInstallerTraits InstallerTraits(CatalogPackage package, InstallOptions options)
     {
         var installer = package.GetPackageVersionInfo(options.PackageVersionId).GetApplicableInstaller(options);
         var type = installer.InstallerType == PackageInstallerType.Zip ? installer.NestedInstallerType : installer.InstallerType;
-        return (installer.Architecture.ToString().ToLowerInvariant(), type.ToString().ToLowerInvariant());
+        return new(installer.Architecture.ToString().ToLowerInvariant(), type.ToString().ToLowerInvariant(),
+            installer.Locale ?? "", installer.InstallerType.ToString().ToLowerInvariant());
     }
 
-    private static bool Compatible(string yaml, PackApplication app, (string Architecture, string Type) traits) =>
+    private static bool Compatible(string yaml, PackApplication app, PackInstallerTraits traits) =>
         ManifestPolicy.MatchesIdentity(yaml, app.WingetId, app.PinnedVersion) &&
-        ManifestPolicy.SupportsSilentMachine(yaml, traits.Architecture, traits.Type);
-
+        ManifestPolicy.SupportsSilentMachine(yaml, traits.Architecture, traits.Type, traits.Locale, traits.OuterType);
     private static string ValidateSnapshot(CatalogPackage package, PackApplication app, InstallOptions options, PackManifestEvidence source)
     {
         string yaml = source.Find(app.WingetId, app.PinnedVersion) ?? throw PackManifestEvidence.Missing();
@@ -294,7 +292,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
             catch (InvalidDataException) { return false; }
             var installer = package.GetPackageVersionInfo(options.PackageVersionId).GetApplicableInstaller(options);
             var type = (installer.InstallerType == PackageInstallerType.Zip ? installer.NestedInstallerType : installer.InstallerType).ToString().ToLowerInvariant();
-            try { await _manifests.Validate(application.WingetId, candidate.Version, installer.Architecture.ToString().ToLowerInvariant(), type, ct); }
+            try { item.ValidatedManifest = await _manifests.Validate(application.WingetId, candidate.Version, installer.Architecture.ToString().ToLowerInvariant(), type, ct); }
             catch (InvalidDataException) { return false; }
             return true;
         }, ct);
@@ -326,104 +324,16 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
         return result!;
     }
 
-    public bool CanPreparePrerequisite(PackItemResult item) =>
-        item.Application.WingetId.Equals(LibreOfficeId, StringComparison.OrdinalIgnoreCase);
-
-    public async Task<PackNativeResult> PreparePrerequisite(PackItemResult item, string logs, Action starting, CancellationToken ct)
-    {
-        PackApplication diagnosticApp = new("visual-cpp-x64", ManifestPolicy.VisualCppX64, "Visual C++ x64", "");
-        string log = Path.Combine(logs, diagnosticApp.Id + ".log");
-        var application = item.Application;
-        bool startingNative = false;
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            var package = await Find(application.WingetId, ct: timeout.Token);
-            if (Verified(package, application.PinnedVersion))
-                return new(PackNativeDisposition.AlreadyInstalled, "LibreOffice ya está instalada.");
-            var options = Options(package, application, "", item.ResolvedChannel);
-            var traits = InstallerTraits(package, options);
-            string yaml = ManifestEvidence is { } source ? ValidateSnapshot(package, application, options, source)
-                : await _manifests.Validate(application.WingetId, application.PinnedVersion, traits.Architecture, traits.Type, timeout.Token);
-            if (!ManifestPolicy.MatchesIdentity(yaml, application.WingetId, application.PinnedVersion))
-                throw new InvalidDataException("El manifiesto de LibreOffice no coincide con la versión seleccionada.");
-            if (ManifestPolicy.VisualCppX64Prerequisite(yaml, traits.Architecture, traits.Type) is not { } dependency)
-                return new(PackNativeDisposition.NotStarted, "Comprobación previa correcta.");
-
-            diagnosticApp = diagnosticApp with { PinnedVersion = dependency.Minimum.ToString() };
-            if (CheckVisualCpp(log, "PrerequisitePreflight", diagnosticApp, dependency.Minimum))
-                return new(PackNativeDisposition.AlreadyInstalled, "Visual C++ x64 ya está instalado y verificado.");
-
-            var runtime = await Find(dependency.Id, ct: timeout.Token);
-            if (_manager.GetInstallProgress(runtime, OfficialSource().Info) is { Status: Windows.Foundation.AsyncStatus.Started })
-                return new(PackNativeDisposition.Uncertain, "Visual C++ x64 ya tiene una instalación activa en WinGet. Revisa su estado antes de reanudar.");
-            var target = runtime.DefaultInstallVersion;
-            if (target is null || ManifestPolicy.VisualCppVersion(target.Version) is not { } available || available < dependency.Minimum)
-                throw new InvalidDataException($"WinGet no ofrece Visual C++ x64 {dependency.Minimum} o superior.");
-            diagnosticApp = diagnosticApp with { PinnedVersion = target.Version };
-            timeout.Token.ThrowIfCancellationRequested();
-
-            // Persist the attempt before handing off to WinGet, then let its native operation drain.
-            startingNative = true;
-            starting();
-            var result = await ExecuteNativeCore(new() { Application = diagnosticApp, ResolvedChannel = target.Channel },
-                log, _ => { }, ct, visualCppPrerequisite: true);
-            if (result.Disposition == PackNativeDisposition.RestartToContinue)
-                return result with { Message = PackRun.LibreOfficeRestartMessage };
-            if (result.Disposition is not (PackNativeDisposition.Succeeded or PackNativeDisposition.AlreadyInstalled))
-                return result with { Message = "Visual C++ x64: " + result.Message };
-            try
-            {
-                for (int attempt = 0; attempt < 6; attempt++)
-                {
-                    if (CheckVisualCpp(log, "PrerequisiteVerification", diagnosticApp, dependency.Minimum))
-                        return result;
-                    if (attempt < 5) await Task.Delay(TimeSpan.FromSeconds(5), ct);
-                }
-                return result with { Disposition = PackNativeDisposition.Failed,
-                    Message = "Visual C++ x64 terminó, pero no se pudo verificar la versión requerida para todo el equipo." };
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or OperationCanceledException)
-            {
-                ReportFailure("PrerequisiteVerification", ex, diagnosticApp);
-                return result with { Disposition = PackNativeDisposition.Failed, Message = "No se pudo verificar Visual C++ x64: " + ex.Message };
-            }
-        }
-        catch (OperationCanceledException) when (!startingNative && ct.IsCancellationRequested)
-        {
-            return new(PackNativeDisposition.NotStarted, "Preparación de Visual C++ x64 cancelada.");
-        }
-        catch (Exception ex) when (!startingNative)
-        {
-            ReportFailure("PrerequisitePreparation", ex, diagnosticApp);
-            return new(PackNativeDisposition.Failed, "No se pudo preparar Visual C++ x64: " + ex.Message);
-        }
-    }
-
-    private bool CheckVisualCpp(string log, string stage, PackApplication app, Version minimum)
-    {
-        using var machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
-        using var key = machine.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64");
-        bool installed = key?.GetValue("Installed") is 1;
-        string? value = installed ? key?.GetValue("Version") as string : null;
-        var version = ManifestPolicy.VisualCppVersion(value);
-        var evidence = new PackInstalledEvidence(installed, value, installed ? "System" : null, version?.CompareTo(minimum));
-        RecordEvidence(log, stage, app, evidence);
-        return evidence.Disposition == PackInstalledDisposition.Verified;
-    }
-
     public Task<PackNativeResult> ExecuteDeferred(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct)
         => item.Application.WingetId.Equals("Google.Chrome", StringComparison.OrdinalIgnoreCase)
             ? ChromeEnterpriseFallback.Install(item, log, progress, ct, _timings is null ? null : _timings.Report)
             : Task.FromResult(new PackNativeResult(PackNativeDisposition.Failed, "No hay instalador alternativo para esta aplicación."));
     private async Task<PackNativeResult> ExecuteNativeCore(PackItemResult item, string log, Action<PackProgress> progress, CancellationToken ct,
-        int attempt = 1, bool visualCppPrerequisite = false)
+        int attempt = 1)
     {
         long attemptStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         CatalogPackage package;
         InstallOptions options;
-        string? dependency = null;
         try
         {
             package = await Find(item.Application.WingetId, ct: ct);
@@ -433,21 +343,10 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
                 return new(PackNativeDisposition.AlreadyInstalled, "Ya instalada y verificada.",
                     RebootRequired: WinGetRebootStatus.ReadSystemPending(_info), InstalledVersion: evidence.Version);
             options = Options(package, item.Application, log, item.ResolvedChannel);
-            if (visualCppPrerequisite)
-            {
-                if (InstallerTraits(package, options).Architecture != "x64")
-                    throw new InvalidDataException("WinGet no ofrece el instalador x64 de Visual C++ para este equipo.");
-                options.AdditionalInstallerArguments = "/norestart";
-            }
-            else if (ManifestEvidence is { } source)
-            {
-                string yaml = ValidateSnapshot(package, item.Application, options, source);
-                if (CanPreparePrerequisite(item))
-                {
-                    var traits = InstallerTraits(package, options);
-                    dependency = ManifestPolicy.VisualCppDependency(yaml, traits.Architecture, traits.Type);
-                }
-            }
+            if (ManifestEvidence is { } source) ValidateSnapshot(package, item.Application, options, source);
+            if (item.ValidatedInstaller != InstallerTraits(package, options) || item.RequirementError is not null)
+                throw new InvalidDataException("El instalador aplicable cambió después de comprobar sus requisitos. Reanuda el pack.");
+            options.SkipDependencies = true;
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) { return new(PackNativeDisposition.NotStarted, "Cancelado antes de iniciar WinGet."); }
@@ -515,9 +414,8 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
         if (ct.IsCancellationRequested && disposition != PackNativeDisposition.Succeeded)
             disposition = PackNativeDisposition.Uncertain;
         int? hresult = result.ExtendedErrorCode?.HResult;
-        bool prepareOrInstallLibreOffice = visualCppPrerequisite || CanPreparePrerequisite(item);
-        bool restartToContinue = prepareOrInstallLibreOffice && WinGetRebootStatus.BlocksInstall(result.InstallerErrorCode, hresult);
-        bool finishedWithRestart = prepareOrInstallLibreOffice && WinGetRebootStatus.FinishedWithRestart(result.InstallerErrorCode, hresult);
+        bool restartToContinue = WinGetRebootStatus.BlocksInstall(result.InstallerErrorCode, hresult);
+        bool finishedWithRestart = WinGetRebootStatus.FinishedWithRestart(result.InstallerErrorCode, hresult);
         if (restartToContinue) disposition = PackNativeDisposition.RestartToContinue;
         else if (finishedWithRestart) disposition = PackNativeDisposition.Succeeded;
         bool systemRebootPending = WinGetRebootStatus.ReadSystemPending(_info);
@@ -533,7 +431,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
                 result.Status == InstallResultStatus.DownloadError ? "Download" : "WinGet",
             Attempt: attempt, HResult: result.ExtendedErrorCode?.HResult, InstallerCode: result.InstallerErrorCode,
             DurationMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(attemptStarted).TotalMilliseconds,
-            RebootRequired: rebootRequired, Dependency: dependencyFailure ? dependency : null));
+            RebootRequired: rebootRequired));
         if (!string.IsNullOrEmpty(log))
         {
             try
@@ -556,7 +454,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
             return new(PackNativeDisposition.Deferred,
                 "El MSI de Chrome cambió antes que el catálogo WinGet; se usará el instalador oficial al terminar la cola.", rebootRequired);
         }
-        if (!visualCppPrerequisite && !dependencyFailure && result.Status == InstallResultStatus.DownloadError && disposition == PackNativeDisposition.Failed &&
+        if (!dependencyFailure && result.Status == InstallResultStatus.DownloadError && disposition == PackNativeDisposition.Failed &&
             result.ExtendedErrorCode?.HResult != ChromeEnterpriseFallback.HashMismatch &&
             attempt == 1 && !ct.IsCancellationRequested)
         {
@@ -569,11 +467,9 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend, IPackPr
         }
         phases?.Complete(disposition.ToString());
         if (restartToContinue)
-            return new(disposition, PackRun.LibreOfficeRestartMessage, rebootRequired);
+            return new(disposition, PackRun.RestartToContinueMessage, rebootRequired);
         if (dependencyFailure)
-            return new(disposition, "WinGet 0x8A150110: no se pudo instalar una dependencia." +
-                (dependency is null ? "" : $" Visual C++ Redistributable declarado: {dependency}.") +
-                " Consulta el registro nativo de WinGet.", rebootRequired);
+            return new(disposition, "WinGet 0x8A150110: el instalador no pudo usar una dependencia. Consulta el registro nativo de WinGet.", rebootRequired);
         string extendedCode = result.ExtendedErrorCode is { } error ? $"0x{error.HResult:X8}" : "no disponible";
         return new(disposition, disposition == PackNativeDisposition.Succeeded ? "WinGet terminó correctamente."
             : $"WinGet {result.Status}; HRESULT {extendedCode}; instalador {result.InstallerErrorCode}.", rebootRequired);

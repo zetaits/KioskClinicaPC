@@ -37,7 +37,8 @@ public sealed class EquipmentCatalogClient(HttpClient http, EquipmentConfigurati
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Server(), "api/setup/v3/manifests"));
         request.Headers.Add("X-Setup-Key", configuration.SetupKey);
-        request.Content = JsonContent.Create(new PackManifestRequest(snapshot.Revision, snapshot.Applications.Select(x => x.Id).ToList()));
+        request.Content = JsonContent.Create(new PackManifestRequest(snapshot.Revision,
+            snapshot.Applications.Select(x => x.Id).ToList(), IncludeDependencies: true));
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if (response.StatusCode == HttpStatusCode.Conflict) throw new SelectionChangedException();
         response.EnsureSuccessStatusCode();
@@ -187,7 +188,9 @@ public sealed class EquipmentExecution(Func<CancellationToken, Task<PackCatalog>
                 started = true;
                 bool complete = await pack.Install(progress, ct);
                 reboot |= pack.RebootRequired;
-                if (!complete) return new("result", pack.LastRun?.LibreOfficeWaitingForReboot == true ? PackRun.LibreOfficeRestartMessage
+                if (!complete) return new("result", pack.LastRun?.NativeInstallerUncertain == true
+                    ? "Queda un instalador de resultado incierto. Revisa su estado antes de reanudar."
+                    : pack.LastRun?.WaitingForReboot == true ? PackRun.RestartToContinueMessage
                     : "Quedan aplicaciones pendientes o sin verificar. Puedes reanudar tras revisar el resultado.",
                     Run: pack.LastRun, ExitCode: 2, KioskVerified: kioskVerified, RebootRequired: reboot, KioskRebootRequired: kioskReboot);
             }

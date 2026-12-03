@@ -50,12 +50,15 @@ internal sealed class PackManifestEvidence
             if (snapshot is null || snapshot.Revision != start.Snapshot.Revision || !Enum.IsDefined(snapshot.Availability) ||
                 snapshot.Manifests is null || snapshot.Manifests.Count > PackManifestLimits.MaximumManifests ||
                 snapshot.Availability != PackManifestAvailability.Current && snapshot.Manifests.Count != 0 ||
-                snapshot.Manifests.Any(x => x is null || !allowed.Contains(x.WingetId) ||
-                    string.IsNullOrEmpty(x.Yaml) || string.IsNullOrEmpty(x.Version)))
+                snapshot.Manifests.Any(x => x is null || string.IsNullOrEmpty(x.WingetId) ||
+                    string.IsNullOrEmpty(x.Yaml) || string.IsNullOrEmpty(x.Version)) ||
+                (snapshot.IncludesDependencies
+                    ? PackManifestSelection.Reachable(snapshot.Manifests, allowed).Count != snapshot.Manifests.Count
+                    : snapshot.Manifests.Any(x => !allowed.Contains(x.WingetId))))
                 throw new InvalidDataException();
             return new(snapshot, null, clock);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or YamlDotNet.Core.YamlException)
         {
             return new(null, new("ManifestSnapshotInvalid", "La copia protegida de manifiestos no coincide con esta ejecución o no se puede leer."), clock);
         }

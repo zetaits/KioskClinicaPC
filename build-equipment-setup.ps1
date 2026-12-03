@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.5.16',
+    [string]$Version = '1.5.17',
     [string]$KioskVersion,
     [switch]$Publish,
     [switch]$PrepareRelease
@@ -34,6 +34,9 @@ if ($productionBuild) {
     $publishHeaders = @{ 'X-Release-Publish-Key' = $env:KIOSK_RELEASE_PUBLISH_KEY }
     $manifests = Invoke-RestMethod -Uri "$serverUrl/api/releases/winget-manifests" -Headers $publishHeaders -MaximumRedirection 0
     if ($manifests.readyForPublication -ne $true) { throw 'Completa primero la sincronización de manifiestos WinGet para todo el pack.' }
+    if ([version]$Version -ge [version]'1.5.17' -and $manifests.includesDependencies -ne $true) {
+        throw 'Sincroniza en la VPS los manifiestos del pack y sus requisitos antes de publicar.'
+    }
     $passwordSeed = Invoke-RestMethod -Uri "$serverUrl/api/releases/setup/kiosk-password" -Headers $publishHeaders -MaximumRedirection 0
 }
 if ($productionBuild -and -not $passwordSeed) { throw 'Falta el aprovisionamiento inicial de contraseña del panel.' }

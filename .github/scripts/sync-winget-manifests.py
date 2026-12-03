@@ -7,6 +7,8 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import yaml
+
 
 ORIGIN = "https://github.com/microsoft/winget-pkgs.git"
 ENDPOINT = "https://panel.clinicapc.es/api/releases/winget-manifests"
@@ -60,26 +62,57 @@ def collect(source, package_ids):
     return manifests
 
 
+def referenced_packages(manifests):
+    for manifest in manifests:
+        root = yaml.safe_load(manifest["yaml"])
+        for installer in root["Installers"]:
+            requirements = installer.get("Dependencies") or {}
+            if not any(requirements.values()):
+                requirements = root.get("Dependencies") or {}
+            for package in requirements.get("PackageDependencies") or []:
+                yield package["PackageIdentifier"]
+
+
+def collect_closure(source, package_ids):
+    manifests = []
+    seen = set()
+    patterns = []
+    pending = list(package_ids)
+    while pending:
+        batch = []
+        for package_id in pending:
+            if package_id.lower() in seen:
+                continue
+            seen.add(package_id.lower())
+            batch.append(package_id)
+            directory = manifest_directory(package_id).as_posix()
+            patterns.extend(f"/{directory}/*/{package_id}{suffix}.yaml" for suffix in (".installer", ""))
+        if not batch:
+            break
+        if len(seen) > 10000:
+            raise ValueError("Too many packages in the manifest closure")
+        git(source, "sparse-checkout", "set", "--no-cone", "--stdin", input="\n".join(patterns) + "\n")
+        found = collect(source, batch)
+        manifests.extend(found)
+        pending = list(referenced_packages(found))
+    return manifests
+
+
 def git(source, *args, **kwargs):
     return subprocess.run(["git", "-C", str(source), *args], check=True, text=True, **kwargs)
 
 
 def synchronize(source, key):
     commit = git(source, "rev-parse", "HEAD", capture_output=True).stdout.strip()
+    git(source, "checkout", "--detach", commit)
     for attempt in range(2):
         pack = api(key)
-        patterns = []
-        for package_id in pack["ids"]:
-            directory = manifest_directory(package_id).as_posix()
-            patterns.extend(f"/{directory}/*/{package_id}{suffix}.yaml" for suffix in (".installer", ""))
-        if patterns:
-            git(source, "sparse-checkout", "set", "--no-cone", "--stdin", input="\n".join(patterns) + "\n")
-            git(source, "checkout", "--detach", commit)
-            manifests = collect(source, pack["ids"])
-        else:
-            manifests = []
+        manifests = collect_closure(source, pack["ids"])
+        if len(manifests) > 10000:
+            raise ValueError("Too many manifests in the pack closure")
         data = json.dumps({
             "revision": pack["revision"], "generation": pack["generation"], "commit": commit, "manifests": manifests,
+            "includesDependencies": True,
         }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > MAX_BYTES:
             raise ValueError("WinGet JSON exceeds the VPS import limit")
@@ -106,6 +139,7 @@ def main():
         source = Path(work) / "winget"
         subprocess.run(["git", "clone", "--depth=1", "--single-branch", "--no-checkout",
                         "--filter=blob:none", ORIGIN, str(source)], check=True)
+        git(source, "sparse-checkout", "set", "--no-cone", "--stdin", input="/.gitignore\n")
         synchronize(source, key)
 
 

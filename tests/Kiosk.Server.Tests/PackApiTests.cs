@@ -81,7 +81,8 @@ public sealed class PackApiTests : IDisposable
         var pack = catalog.Definition();
         var selected = new PackManifestRequest(pack.Revision, [pack.Applications[0].Id]);
         var upload = new PackManifestImport(pack.Revision, Guid.Empty, new string('a', 40),
-            [PackManifestTests.Manifest("Vendor.App", "1"), PackManifestTests.Manifest("Vendor.Other", "1")]);
+            [PackManifestTests.Manifest("Vendor.App", "1"), PackManifestTests.Manifest("Vendor.Other", "1"),
+             PackManifestTests.Manifest("Microsoft.VCRedist.2015+.x64", "1")], IncludesDependencies: true);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(setup, selected)).StatusCode);
         client.DefaultRequestHeaders.Add("X-Setup-Key", Key);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(release)).StatusCode);
@@ -96,6 +97,10 @@ public sealed class PackApiTests : IDisposable
         Assert.True(response.Headers.CacheControl?.NoStore);
         var snapshot = await response.Content.ReadFromJsonAsync<PackManifestSnapshot>();
         Assert.Equal("Vendor.App", Assert.Single(snapshot!.Manifests).WingetId);
+        using var withRequirements = await client.PostAsJsonAsync(setup, selected with { IncludeDependencies = true });
+        var closure = await withRequirements.Content.ReadFromJsonAsync<PackManifestSnapshot>();
+        Assert.True(closure!.IncludesDependencies);
+        Assert.Equal(["Vendor.App", "Microsoft.VCRedist.2015+.x64"], closure.Manifests.Select(x => x.WingetId));
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(setup, selected with { ApplicationIds = [new string('f', 32)] })).StatusCode);
         catalog.Remove(selected.ApplicationIds[0]);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(setup, selected)).StatusCode);
@@ -113,7 +118,8 @@ public sealed class PackApiTests : IDisposable
              new(now, PackDiagnosticKind.Package, "PreviousVersionSelected", "Vendor.App", "1.9", Stage: "ManifestMissing"),
              new(now, PackDiagnosticKind.Error, "ManifestVpsUnavailable", "Vendor.Other", HttpStatus: 503),
              new(now, PackDiagnosticKind.NativeResult, "DependencyFailed", "TheDocumentFoundation.LibreOffice", "26.8.3.1",
-                HResult: unchecked((int)0x8A150110), Dependency: "Microsoft.VCRedist.2015+.x64")]);
+                HResult: unchecked((int)0x8A150110), Dependency: "Microsoft.VCRedist.2015+.x64"),
+             new(now, PackDiagnosticKind.Package, "Verified", "Vendor.App", "2.0", Stage: "Prerequisite", Dependency: "Vendor.Runtime")]);
         string ingress = $"/api/setup/v3/diagnostics/{report.Run.Id:N}";
         string download = $"/panel/setup/diagnostics/{report.Run.Id:N}/download";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync(ingress, report)).StatusCode);
@@ -136,7 +142,8 @@ public sealed class PackApiTests : IDisposable
         Assert.Contains("Google.Chrome · resuelta 157 · intento 1 · HRESULT 0x8A150011 · instalador 0", text);
         Assert.Contains("PreviousVersionSelected · Vendor.App · fase ManifestMissing · resuelta 1.9", text);
         Assert.Contains("ManifestVpsUnavailable · Vendor.Other · HTTP 503", text);
-        Assert.Contains("HRESULT 0x8A150110 · fallo de instalación de dependencias de WinGet · Visual C++ Redistributable declarado: Microsoft.VCRedist.2015+.x64", text);
+        Assert.Contains("HRESULT 0x8A150110 · fallo de instalación de dependencias de WinGet · requisito Microsoft.VCRedist.2015+.x64", text);
+        Assert.Contains("Verified · Vendor.App · fase Prerequisite · mínimo 2.0 · requisito Vendor.Runtime", text);
         string path = Path.Combine(_root, "Data", "pack-diagnostics", $"{report.Run.Id:N}.json");
         File.SetLastWriteTimeUtc(path, now.UtcDateTime.AddDays(-31));
         store.Purge();
