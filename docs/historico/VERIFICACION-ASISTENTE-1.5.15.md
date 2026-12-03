@@ -8,8 +8,9 @@ Verificación local del 3 de diciembre de 2026.
 | Sincronización | La prueba local con un repositorio Git de ejemplo confirmó la extracción selectiva desde un solo commit y el reintento tras HTTP 409. |
 | Servidor Linux | Generado en modo Release. |
 | Builds de prueba 1.5.15 | Online (64 846 392 bytes) y Completa (266 257 365 bytes) generadas y comprobadas con `--diagnose-json`, incluido el trabajador. Usan credenciales de prueba y `setup.invalid`. |
-| Despliegue e importación inicial | Pendientes. SSH respondió pero rechazó la autenticación no interactiva y el token local de GitHub CLI no es válido. |
-| Candidata privada 1.5.15 Online y Completa | Pendiente de publicación tras verificar la cobertura del pack en la VPS. |
+| Despliegue en la VPS | Release `20261203173448-bde52d1f8c946690`, generada desde `ae2432d`. La comprobación pública devolvió HTTP 200 en `/health/ready` y HTTP 401 en la ruta de manifiestos sin credenciales. |
+| Primera sincronización en producción | 226 manifiestos importados para la revisión 26 desde `9196d762427fde06496d0a4d6d5ee997788884d9`. El workflow no registró paquetes pendientes de copia. [Ejecución de sincronización](https://github.com/zetaits/KioskClinicaPC/actions/runs/47153342676) |
+| Candidata privada 1.5.15 Online y Completa | Importada en la VPS el 3 de diciembre de 2026 desde `ae2432d`. CI confirmó 640 pruebas en Release, el diagnóstico de ambas ediciones y la importación. Online ocupa 65 386 220 bytes y Completa, 268 458 494 bytes. [Ejecución de publicación](https://github.com/zetaits/KioskClinicaPC/actions/runs/47154243040) |
 | Piloto limpio, desfase y diagnóstico de LibreOffice | Pendientes en las VMs de prueba. |
 | Activación | Pendiente del piloto y de los informes del panel. La 1.5.14 debe seguir disponible para recuperación. |
 

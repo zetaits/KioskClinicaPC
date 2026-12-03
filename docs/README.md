@@ -23,8 +23,9 @@ en `/aplicaciones`; son funciones independientes.
 ## Estado de las verificaciones
 
 La [verificación de manifiestos WinGet y del asistente 1.5.15](historico/VERIFICACION-ASISTENTE-1.5.15.md)
-recoge las pruebas locales. El despliegue, la sincronización inicial y la
-publicación y activación de la candidata están pendientes.
+recoge las pruebas, el despliegue, la primera sincronización de producción y la
+importación de la candidata privada. El piloto de Windows y la activación
+están pendientes.
 
 El envío de diagnósticos del pack desde el asistente 1.5.14 se comprobó en
 local. El panel de producción incluye la página de diagnósticos y la candidata
