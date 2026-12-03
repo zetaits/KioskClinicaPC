@@ -12,6 +12,10 @@ on:
         description: Versión de Kiosk incluida (vacía usa la del proyecto)
         required: false
         type: string
+      sync_manifests:
+        description: Sincronizar los manifiestos antes de publicar
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,7 +25,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sync-manifests:
+    if: inputs.sync_manifests
+    uses: ./.github/workflows/winget-manifests.yml
+    secrets: inherit
+
   build-test-publish-private:
+    needs: sync-manifests
+    if: ${{ !cancelled() && (needs.sync-manifests.result == 'success' || needs.sync-manifests.result == 'skipped') }}
     runs-on: windows-latest
     environment: production
     steps:

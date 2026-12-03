@@ -73,7 +73,7 @@ def referenced_packages(manifests):
                 yield package["PackageIdentifier"]
 
 
-def collect_closure(source, package_ids):
+def collect_closure(source, package_ids, include_dependencies=True):
     manifests = []
     seen = set()
     patterns = []
@@ -94,7 +94,7 @@ def collect_closure(source, package_ids):
         git(source, "sparse-checkout", "set", "--no-cone", "--stdin", input="\n".join(patterns) + "\n")
         found = collect(source, batch)
         manifests.extend(found)
-        pending = list(referenced_packages(found))
+        pending = list(referenced_packages(found)) if include_dependencies else []
     return manifests
 
 
@@ -107,12 +107,13 @@ def synchronize(source, key):
     git(source, "checkout", "--detach", commit)
     for attempt in range(2):
         pack = api(key)
-        manifests = collect_closure(source, pack["ids"])
+        includes_dependencies = "includesDependencies" in pack
+        manifests = collect_closure(source, pack["ids"], includes_dependencies)
         if len(manifests) > 10000:
             raise ValueError("Too many manifests in the pack closure")
         data = json.dumps({
             "revision": pack["revision"], "generation": pack["generation"], "commit": commit, "manifests": manifests,
-            "includesDependencies": True,
+            "includesDependencies": includes_dependencies,
         }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > MAX_BYTES:
             raise ValueError("WinGet JSON exceeds the VPS import limit")
