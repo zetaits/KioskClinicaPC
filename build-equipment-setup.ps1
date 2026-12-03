@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '1.5.14',
+    [string]$Version = '1.5.15',
     [string]$KioskVersion,
     [switch]$Publish,
     [switch]$PrepareRelease
@@ -31,7 +31,10 @@ if ($productionBuild) {
     $ready = Invoke-WebRequest -Uri "$serverUrl/health/ready" -MaximumRedirection 0
     if (($ready.Content | ConvertFrom-Json).status -ne 'ok' -or $ready.Headers['X-Kiosk-Password-Provisioning'] -ne '1' -or
         $ready.Headers['X-Setup-Catalog-Version'] -ne '3' -or $ready.Headers['X-Setup-Component-Protocol'] -ne '1') { throw 'Se requiere servidor preparado, catálogo 3, componentes 1 y aprovisionamiento de contraseña del panel.' }
-    $passwordSeed = Invoke-RestMethod -Uri "$serverUrl/api/releases/setup/kiosk-password" -Headers @{ 'X-Release-Publish-Key' = $env:KIOSK_RELEASE_PUBLISH_KEY } -MaximumRedirection 0
+    $publishHeaders = @{ 'X-Release-Publish-Key' = $env:KIOSK_RELEASE_PUBLISH_KEY }
+    $manifests = Invoke-RestMethod -Uri "$serverUrl/api/releases/winget-manifests" -Headers $publishHeaders -MaximumRedirection 0
+    if ($manifests.readyForPublication -ne $true) { throw 'Completa primero la sincronización de manifiestos WinGet para todo el pack.' }
+    $passwordSeed = Invoke-RestMethod -Uri "$serverUrl/api/releases/setup/kiosk-password" -Headers $publishHeaders -MaximumRedirection 0
 }
 if ($productionBuild -and -not $passwordSeed) { throw 'Falta el aprovisionamiento inicial de contraseña del panel.' }
 if ($passwordSeed) {

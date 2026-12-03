@@ -1,11 +1,14 @@
 @using KioskClinicaPC.Core.Sync
+@using KioskClinicaPC.Equipment
 @inject PackCatalogStore Catalog
+@inject PackManifestStore Manifests
 
 @{
     var pack = Catalog.Definition();
     var results = Catalog.Search(_query);
     int selectedCount = pack.Applications.Count(x => x.SelectedByDefault);
     bool indexReady = Catalog.IndexUpdatedAtUtc != DateTime.MinValue;
+    var manifests = Manifests.Status();
 }
 
 <section class="card setup-section pack-editor" id="pack-applications" data-pack-count="@pack.Applications.Count" data-preselected-count="@selectedCount">
@@ -17,6 +20,22 @@
     </div>
     <span class="setup-count">@(pack.Applications.Count == 1 ? "1 aplicación" : $"{pack.Applications.Count} aplicaciones") · @(selectedCount == 1 ? "1 seleccionada por defecto" : $"{selectedCount} seleccionadas por defecto")</span>
     <p class="muted">Los cambios se guardan automáticamente. Se aplican al cargar el pack en el ordenador que vayas a preparar, sin necesidad de registrarlo en la flota.</p>
+    @if (manifests.SyncedAtUtc is { } syncedAt)
+    {
+        <p class="muted">Última sincronización de manifiestos: @syncedAt.ToString("dd/MM/yyyy HH:mm 'UTC'")</p>
+        @if (manifests.Availability == PackManifestAvailability.Expired)
+        {
+            <p class="alert warning" role="status">La copia de manifiestos ha caducado. Las instalaciones nuevas esperan una sincronización correcta.</p>
+        }
+        else if (DateTimeOffset.UtcNow - syncedAt >= PackManifestLimits.WarningAge)
+        {
+            <p class="alert warning" role="status">Han pasado al menos 3 horas desde la última sincronización correcta de manifiestos.</p>
+        }
+    }
+    else
+    {
+        <p class="alert warning" role="status">Pendiente de la primera sincronización de manifiestos.</p>
+    }
     @if (_message is not null) { <p class="alert @(_error ? "error" : "success")" role="status">@_message</p> }
     @if (pack.Applications.Count == 0)
     {
@@ -31,6 +50,10 @@
                 <article class="catalog-item" @key="app.Id" data-pack-application="@app.WingetId">
                     <div class="app-mark" aria-hidden="true">APP</div>
                     <div class="catalog-main"><strong>@app.DisplayName</strong><span>Última versión compatible al instalar</span><code>@app.WingetId</code>
+                        @if (!manifests.CoveredIds.Contains(app.WingetId))
+                        {
+                            <span class="muted">Pendiente de la primera copia del manifiesto</span>
+                        }
                         @if (latest is not null)
                         {
                             <span class="muted">Versión observada en el índice: @latest.Version</span>

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Kiosk.Server.Services;
 using KioskClinicaPC.Core.Sync;
 using KioskClinicaPC.Equipment;
@@ -68,6 +69,39 @@ public sealed class PackApiTests : IDisposable
         Assert.Single(_factory.Services.GetRequiredService<PackCatalogStore>().Search("Vendor"));
     }
     [Fact]
+    public async Task Manifest_endpoints_scope_credentials_revision_and_selection()
+    {
+        using var client = _factory.CreateClient();
+        const string release = "/api/releases/winget-manifests";
+        const string setup = "/api/setup/v3/manifests";
+        var catalog = _factory.Services.GetRequiredService<PackCatalogStore>();
+        catalog.Import(new(DateTime.UtcNow, [new("Vendor.App", "App", "Vendor", "1", true), new("Vendor.Other", "Other", "Vendor", "1", true)]));
+        catalog.Add("Vendor.App");
+        catalog.Add("Vendor.Other");
+        var pack = catalog.Definition();
+        var selected = new PackManifestRequest(pack.Revision, [pack.Applications[0].Id]);
+        var upload = new PackManifestImport(pack.Revision, Guid.Empty, new string('a', 40),
+            [PackManifestTests.Manifest("Vendor.App", "1"), PackManifestTests.Manifest("Vendor.Other", "1")]);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(setup, selected)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Setup-Key", Key);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(release)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(release, upload)).StatusCode);
+        client.DefaultRequestHeaders.Add("X-Release-Publish-Key", "publish-key");
+        Assert.False((await client.GetFromJsonAsync<JsonElement>(release)).GetProperty("readyForPublication").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(release, upload)).StatusCode);
+        Assert.True((await client.GetFromJsonAsync<JsonElement>(release)).GetProperty("readyForPublication").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(release, upload)).StatusCode);
+        using var response = await client.PostAsJsonAsync(setup, selected);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var snapshot = await response.Content.ReadFromJsonAsync<PackManifestSnapshot>();
+        Assert.Equal("Vendor.App", Assert.Single(snapshot!.Manifests).WingetId);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(setup, selected with { ApplicationIds = [new string('f', 32)] })).StatusCode);
+        catalog.Remove(selected.ApplicationIds[0]);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(setup, selected)).StatusCode);
+    }
+
+    [Fact]
     public async Task Diagnostics_are_private_bounded_and_idempotent()
     {
         using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
@@ -76,8 +110,10 @@ public sealed class PackApiTests : IDisposable
             7, PackDiagnosticOutcome.Partial, 2, false,
             [new(now, PackDiagnosticKind.NativeResult, "DownloadError", "Google.Chrome", "157",
                 Attempt: 1, HResult: unchecked((int)0x8A150011), InstallerCode: 0),
-             new(now, PackDiagnosticKind.NativeResult, "DownloadError", "TheDocumentFoundation.LibreOffice", "26.8.3.1",
-                Attempt: 2, HttpStatus: 503)]);
+             new(now, PackDiagnosticKind.Package, "PreviousVersionSelected", "Vendor.App", "1.9", Stage: "ManifestMissing"),
+             new(now, PackDiagnosticKind.Error, "ManifestVpsUnavailable", "Vendor.Other", HttpStatus: 503),
+             new(now, PackDiagnosticKind.NativeResult, "DependencyFailed", "TheDocumentFoundation.LibreOffice", "26.8.3.1",
+                HResult: unchecked((int)0x8A150110), Dependency: "Microsoft.VCRedist.2015+.x64")]);
         string ingress = $"/api/setup/v3/diagnostics/{report.Run.Id:N}";
         string download = $"/panel/setup/diagnostics/{report.Run.Id:N}/download";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync(ingress, report)).StatusCode);
@@ -98,7 +134,9 @@ public sealed class PackApiTests : IDisposable
         Assert.Single(store.List());
         string text = PackDiagnosticStore.Render(store.Read(report.Run.Id)!);
         Assert.Contains("Google.Chrome · resuelta 157 · intento 1 · HRESULT 0x8A150011 · instalador 0", text);
-        Assert.Contains("TheDocumentFoundation.LibreOffice · resuelta 26.8.3.1 · intento 2 · HTTP 503", text);
+        Assert.Contains("PreviousVersionSelected · Vendor.App · fase ManifestMissing · resuelta 1.9", text);
+        Assert.Contains("ManifestVpsUnavailable · Vendor.Other · HTTP 503", text);
+        Assert.Contains("HRESULT 0x8A150110 · fallo de instalación de dependencias de WinGet · Visual C++ Redistributable declarado: Microsoft.VCRedist.2015+.x64", text);
         string path = Path.Combine(_root, "Data", "pack-diagnostics", $"{report.Run.Id:N}.json");
         File.SetLastWriteTimeUtc(path, now.UtcDateTime.AddDays(-31));
         store.Purge();

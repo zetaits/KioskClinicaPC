@@ -13,6 +13,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
     private readonly Action<string>? _phase, _info;
     private static readonly HttpClient ManifestHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
     private readonly ManifestClient _manifests = new(ManifestHttp);
+    internal PackManifestEvidence? ManifestEvidence { get; set; }
     private readonly SetupTimingLog? _timings;
     private bool _latest;
     private PackCatalogSession? _catalogSession;
@@ -147,7 +148,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             try { await PreflightCore(item, log, ct); }
             catch (Exception ex)
             {
-                _timings?.Report(PackDiagnosticEvent.Error("Preflight", ex, item.Application.WingetId));
+                ReportFailure("Preflight", ex, item.Application);
                 throw;
             }
         }, () => item.State.ToString());
@@ -171,7 +172,11 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         if (!item.ResolveLatest && Verified(package, item.Application.PinnedVersion))
         { RecordEvidence(log, "preflight-already-installed", item.Application, InstalledEvidence(package, item.Application.PinnedVersion));
             item.InstalledVersion = package.InstalledVersion.Version; item.State = PackItemState.AlreadyInstalled; item.Message = "Ya instalada y verificada (todo el equipo)."; return; }
-        if (_latest) await Resolve(package, item, log, ct);
+        if (_latest)
+        {
+            if (ManifestEvidence is { } evidenceSource) ResolveSnapshot(package, item, log, evidenceSource, ct);
+            else await Resolve(package, item, log, ct);
+        }
         var evidence = InstalledEvidence(package, item.Application.PinnedVersion);
         RecordEvidence(log, "preflight", item.Application, evidence);
         // Use the COM API's installed scope (System/User), not the YAML manifest vocabulary.
@@ -189,24 +194,98 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         var options = Options(package, item.Application, log, item.ResolvedChannel);
         var installer = package.GetPackageVersionInfo(options.PackageVersionId).GetApplicableInstaller(options);
         string type = (installer.InstallerType == PackageInstallerType.Zip ? installer.NestedInstallerType : installer.InstallerType).ToString().ToLowerInvariant();
-        if (!_latest) await _manifests.Validate(item.Application.WingetId, item.Application.PinnedVersion, installer.Architecture.ToString().ToLowerInvariant(), type, ct);
+        if (!_latest)
+        {
+            if (ManifestEvidence is { } evidenceSource) ValidateSnapshot(package, item.Application, options, evidenceSource);
+            else await _manifests.Validate(item.Application.WingetId, item.Application.PinnedVersion, installer.Architecture.ToString().ToLowerInvariant(), type, ct);
+        }
         ct.ThrowIfCancellationRequested();
         item.State = PackItemState.Pending; item.Message = "Comprobación previa correcta.";
     }
-    private async Task Resolve(CatalogPackage package, PackItemResult item, string log, CancellationToken ct)
+
+    private void ReportFailure(string stage, Exception error, PackApplication app)
     {
-        var defaultVersion = package.DefaultInstallVersion ?? throw new CatalogDriftException("WinGet no ofrece una versión aplicable de esta aplicación.");
+        var entry = PackDiagnosticEvent.Error(stage, error, app.WingetId);
+        if (error is PackManifestException manifest)
+            entry = entry with { Status = manifest.Reason, HttpStatus = manifest.HttpStatus,
+                Resolved = PackDiagnosticReport.SafeVersion(app.PinnedVersion) };
+        _timings?.Report(entry);
+    }
+
+    private static (string Architecture, string Type) InstallerTraits(CatalogPackage package, InstallOptions options)
+    {
+        var installer = package.GetPackageVersionInfo(options.PackageVersionId).GetApplicableInstaller(options);
+        var type = installer.InstallerType == PackageInstallerType.Zip ? installer.NestedInstallerType : installer.InstallerType;
+        return (installer.Architecture.ToString().ToLowerInvariant(), type.ToString().ToLowerInvariant());
+    }
+
+    private static bool Compatible(string yaml, PackApplication app, (string Architecture, string Type) traits) =>
+        ManifestPolicy.MatchesIdentity(yaml, app.WingetId, app.PinnedVersion) &&
+        ManifestPolicy.SupportsSilentMachine(yaml, traits.Architecture, traits.Type);
+
+    private static string ValidateSnapshot(CatalogPackage package, PackApplication app, InstallOptions options, PackManifestEvidence source)
+    {
+        string yaml = source.Find(app.WingetId, app.PinnedVersion) ?? throw PackManifestEvidence.Missing();
+        if (!Compatible(yaml, app, InstallerTraits(package, options)))
+            throw new PackManifestException("ManifestIncompatible", "El manifiesto no acredita el instalador silencioso para todo el equipo.");
+        return yaml;
+    }
+
+    private void ResolveSnapshot(CatalogPackage package, PackItemResult item, string log, PackManifestEvidence source, CancellationToken ct)
+    {
+        var defaultVersion = package.DefaultInstallVersion ??
+            throw new CatalogDriftException("WinGet no ofrece una versión aplicable de esta aplicación.");
+        if (Verified(package, defaultVersion.Version))
+        {
+            item.Application = item.Application with { PinnedVersion = defaultVersion.Version };
+            item.ResolvedChannel = defaultVersion.Channel;
+            item.ResolveLatest = false;
+            return;
+        }
+
+        var keys = Candidates(package, defaultVersion.Channel);
+        var ordered = PackVersionPolicy.Order(keys.Keys, defaultVersion.Channel, (a, b) => Compare(package, keys[a], b));
+        var (selected, reason) = source.Select(item.Application.WingetId, ordered, (candidate, yaml) =>
+        {
+            var application = item.Application with { PinnedVersion = candidate.Version };
+            try
+            {
+                var options = Options(package, application, log, candidate.Channel);
+                return Compatible(yaml, application, InstallerTraits(package, options));
+            }
+            catch (Exception ex) when (ex is InvalidDataException or YamlDotNet.Core.YamlException) { return false; }
+        }, ct);
+        item.Application = item.Application with { PinnedVersion = selected.Version };
+        item.ResolvedChannel = selected.Channel;
+        item.ResolveLatest = false;
+        if (reason is null) return;
+        string explanation = reason == "ManifestMissing" ? "falta el manifiesto vigente" : "el manifiesto no acredita un instalador compatible";
+        item.ResolutionNote = $"Objetivo alternativo {selected.Version}: {explanation} para {ordered[0].Version}.";
+        _timings?.Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.Package, "PreviousVersionSelected",
+            item.Application.WingetId, PackDiagnosticReport.SafeVersion(selected.Version), Stage: reason));
+    }
+
+    private static int? Compare(CatalogPackage package, PackageVersionId left, PackVersionCandidate right) =>
+        package.GetPackageVersionInfo(left).CompareToVersion(right.Version) switch
+        { CompareResult.Greater => 1, CompareResult.Equal => 0, CompareResult.Lesser => -1, _ => null };
+
+    private static Dictionary<PackVersionCandidate, PackageVersionId> Candidates(CatalogPackage package, string channel)
+    {
         var keys = new Dictionary<PackVersionCandidate, PackageVersionId>();
         var available = package.AvailableVersions;
         for (int i = 0; i < available.Count; i++)
         {
             var key = available[i];
-            if (key.Channel != defaultVersion.Channel) continue;
+            if (key.Channel != channel) continue;
             if (!keys.TryAdd(new(key.Version, key.Channel), key)) throw new InvalidDataException("Versión ambigua en el catálogo oficial.");
         }
-        var selected = await PackVersionPolicy.Select(keys.Keys, defaultVersion.Channel, (a, b) =>
-            package.GetPackageVersionInfo(keys[a]).CompareToVersion(b.Version) switch
-            { CompareResult.Greater => 1, CompareResult.Equal => 0, CompareResult.Lesser => -1, _ => null }, async candidate =>
+        return keys;
+    }
+    private async Task Resolve(CatalogPackage package, PackItemResult item, string log, CancellationToken ct)
+    {
+        var defaultVersion = package.DefaultInstallVersion ?? throw new CatalogDriftException("WinGet no ofrece una versión aplicable de esta aplicación.");
+        var keys = Candidates(package, defaultVersion.Channel);
+        var selected = await PackVersionPolicy.Select(keys.Keys, defaultVersion.Channel, (a, b) => Compare(package, keys[a], b), async candidate =>
         {
             var application = item.Application with { PinnedVersion = candidate.Version };
             InstallOptions options;
@@ -254,6 +333,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
         long attemptStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         CatalogPackage package;
         InstallOptions options;
+        string? dependency = null;
         try
         {
             package = await Find(item.Application.WingetId, ct: ct);
@@ -263,12 +343,21 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
                 return new(PackNativeDisposition.AlreadyInstalled, "Ya instalada y verificada.",
                     RebootRequired: WinGetRebootStatus.ReadSystemPending(_info), InstalledVersion: evidence.Version);
             options = Options(package, item.Application, log, item.ResolvedChannel);
+            if (ManifestEvidence is { } source)
+            {
+                string yaml = ValidateSnapshot(package, item.Application, options, source);
+                if (item.Application.WingetId.Equals("TheDocumentFoundation.LibreOffice", StringComparison.OrdinalIgnoreCase))
+                {
+                    var traits = InstallerTraits(package, options);
+                    dependency = ManifestPolicy.VisualCppDependency(yaml, traits.Architecture, traits.Type);
+                }
+            }
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) { return new(PackNativeDisposition.NotStarted, "Cancelado antes de iniciar WinGet."); }
         catch (Exception ex)
         {
-            _timings?.Report(PackDiagnosticEvent.Error("NativePreparation", ex, item.Application.WingetId));
+            ReportFailure("NativePreparation", ex, item.Application);
             return new(PackNativeDisposition.Failed, ex.Message);
         }
 
@@ -331,13 +420,16 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             disposition = PackNativeDisposition.Uncertain;
         bool systemRebootPending = WinGetRebootStatus.ReadSystemPending(_info);
         bool rebootRequired = WinGetRebootStatus.Required(result.RebootRequired, result.InstallerErrorCode, systemRebootPending);
-        _timings?.Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.NativeResult, result.Status.ToString(),
+        const uint dependenciesFailed = 0x8A150110;
+        bool dependencyFailure = result.ExtendedErrorCode?.HResult == unchecked((int)dependenciesFailed) ||
+            result.InstallerErrorCode == dependenciesFailed;
+        _timings?.Report(new(DateTimeOffset.UtcNow, PackDiagnosticKind.NativeResult, dependencyFailure ? "DependencyFailed" : result.Status.ToString(),
             item.Application.WingetId, PackDiagnosticReport.SafeVersion(item.Application.PinnedVersion),
             Stage: Volatile.Read(ref nativeStarted) != 0 ? "NativeInstall" :
                 result.Status == InstallResultStatus.DownloadError ? "Download" : "WinGet",
             Attempt: attempt, HResult: result.ExtendedErrorCode?.HResult, InstallerCode: result.InstallerErrorCode,
             DurationMs: (long)System.Diagnostics.Stopwatch.GetElapsedTime(attemptStarted).TotalMilliseconds,
-            RebootRequired: rebootRequired));
+            RebootRequired: rebootRequired, Dependency: dependencyFailure ? dependency : null));
         if (!string.IsNullOrEmpty(log))
         {
             try
@@ -360,7 +452,7 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             return new(PackNativeDisposition.Deferred,
                 "El MSI de Chrome cambió antes que el catálogo WinGet; se usará el instalador oficial al terminar la cola.", rebootRequired);
         }
-        if (result.Status == InstallResultStatus.DownloadError && disposition == PackNativeDisposition.Failed &&
+        if (!dependencyFailure && result.Status == InstallResultStatus.DownloadError && disposition == PackNativeDisposition.Failed &&
             result.ExtendedErrorCode?.HResult != ChromeEnterpriseFallback.HashMismatch &&
             attempt == 1 && !ct.IsCancellationRequested)
         {
@@ -372,6 +464,10 @@ internal sealed class WinGetEngine : IPackBackend, IPackDeferredBackend
             return await ExecuteNativeCore(item, log, progress, ct, attempt: 2);
         }
         phases?.Complete(disposition.ToString());
+        if (dependencyFailure)
+            return new(disposition, "WinGet 0x8A150110: no se pudo instalar una dependencia." +
+                (dependency is null ? "" : $" Visual C++ Redistributable declarado: {dependency}.") +
+                " Consulta el registro nativo de WinGet.", rebootRequired);
         string extendedCode = result.ExtendedErrorCode is { } error ? $"0x{error.HResult:X8}" : "no disponible";
         return new(disposition, disposition == PackNativeDisposition.Succeeded ? "WinGet terminó correctamente."
             : $"WinGet {result.Status}; HRESULT {extendedCode}; instalador {result.InstallerErrorCode}.", rebootRequired);

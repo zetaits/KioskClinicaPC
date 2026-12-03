@@ -20,7 +20,6 @@
     <!-- Windows' COM marshaler searches beside the process EXE, not .NET's extraction directory. -->
     <Content Include="$(NuGetPackageRoot)microsoft.windowspackagemanager.cominterop/$(WinGetInteropVersion)/lib/uap10.0/Microsoft.Management.Deployment.winmd"
              Link="Microsoft.Management.Deployment.winmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <ProjectReference Include="..\Kiosk.Shared\Kiosk.Shared.csproj" />
     <ProjectReference Include="..\Kiosk.InstallerCore\Kiosk.InstallerCore.csproj" />
   </ItemGroup>

@@ -304,7 +304,7 @@ public partial class MainWindow : Window
         if (verified && (message == "Instalada y verificada." || message == "Ya instalada y verificada.")) message = "";
         if (verified && message == "Ya instalada y verificada (todo el equipo).") message = "Verificada para todo el equipo";
         if (message == "Pendiente") message = "";
-        string detail = string.Join(" · ", (verified ? new[] { versionText, message } : new[] { message, versionText })
+        string detail = string.Join(" · ", (verified ? new[] { versionText, message, item.ResolutionNote } : new[] { message, versionText, item.ResolutionNote })
             .Where(s => !string.IsNullOrEmpty(s)));
         if (string.IsNullOrEmpty(detail)) detail = status;
         return new(item.Application.DisplayName, status, detail,

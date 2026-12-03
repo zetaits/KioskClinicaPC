@@ -1,0 +1,27 @@
+name: WinGet pack manifests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-manifests-production
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Synchronize pack manifests
+        env:
+          PUBLISH_KEY: ${{ secrets.KIOSK_RELEASE_PUBLISH_KEY }}
+        run: python3 .github/scripts/sync-winget-manifests.py

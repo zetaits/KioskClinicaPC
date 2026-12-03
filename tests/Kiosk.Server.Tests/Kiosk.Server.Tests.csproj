@@ -10,8 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="bunit" Version="2.11.3" />
-    <PackageReference Include="YamlDotNet" Version="16.3.0" />
-    <Compile Include="../../src/Kiosk.WinGetCore/ManifestPolicy.cs" Link="ManifestPolicy.cs" />
+    <Compile Include="../../src/Kiosk.WinGetCore/PackManifestEvidence.cs" Link="PackManifestEvidence.cs" />
     <Compile Include="../../src/Kiosk.WinGetCore/ManifestClient.cs" Link="ManifestClient.cs" />
     <Compile Include="../../src/Kiosk.WinGetCore/WinGetPreparation.cs" Link="WinGetPreparation.cs" />
     <Compile Include="../../src/Kiosk.WinGetCore/SetupTimingLog.cs" Link="SetupTimingLog.cs" />

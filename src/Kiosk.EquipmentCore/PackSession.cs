@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using KioskClinicaPC.Core.Sync;
 using KioskClinicaPC.Equipment;
@@ -12,6 +13,7 @@ internal sealed class PackSession(string work, Action<string> diagnostic) : IEqu
     private Process? _process;
     private Task? _reader, _errors;
     internal Action<PackDiagnosticEvent>? PackDiagnostic { get; init; }
+    internal Func<PackCatalog, CancellationToken, Task<byte[]>>? LoadManifests { get; init; }
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Action<EquipmentEvent>? _progress;
@@ -28,6 +30,7 @@ internal sealed class PackSession(string work, Action<string> diagnostic) : IEqu
             start = new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)! };
             start.ArgumentList.Add("equipment-worker");
         }
+        PackManifestTransfer? transfer = LoadManifests is null ? null : await PrepareManifests(snapshot, start.WorkingDirectory, ct);
         start.UseShellExecute = false; start.CreateNoWindow = true;
         start.RedirectStandardInput = true; start.RedirectStandardOutput = true; start.RedirectStandardError = true;
         // Do not inherit provisioning/publication/signing credentials from a CI or administrative shell.
@@ -35,9 +38,26 @@ internal sealed class PackSession(string work, Action<string> diagnostic) : IEqu
         _process = Process.Start(start) ?? throw new IOException("No se pudo iniciar el trabajador.");
         _reader = Read();
         _errors = Task.Run(async () => { while (await _process.StandardError.ReadLineAsync() is { } line) diagnostic(line); });
-        await _process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new PackWorkerStart(snapshot, resume, allowPartial), Payload.Json));
+        await _process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new PackWorkerStart(snapshot, resume, allowPartial, transfer), Payload.Json));
         using var registration = ct.Register(Cancel);
         return await _ready.Task.WaitAsync(ct);
+    }
+
+    private async Task<PackManifestTransfer> PrepareManifests(PackCatalog snapshot, string directory, CancellationToken ct)
+    {
+        byte[] bytes;
+        try { bytes = await LoadManifests!(snapshot, ct); }
+        catch (Exception ex) when (!ct.IsCancellationRequested &&
+            ex is HttpRequestException or IOException or OperationCanceledException or CatalogException)
+        {
+            var failure = PackDiagnosticEvent.Error("ManifestVps", ex);
+            PackDiagnostic?.Invoke(failure);
+            return new(HttpStatus: failure.HttpStatus);
+        }
+        string path = Path.Combine(directory, PackManifestTransfer.FileName);
+        SetupComponentCache.SafePath(path);
+        await File.WriteAllBytesAsync(path, bytes, ct);
+        return new(Convert.ToHexString(SHA256.HashData(bytes)));
     }
     private async Task Read()
     {

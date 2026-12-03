@@ -44,7 +44,7 @@ internal static class Coordinator
                 journal?.Add(new(DateTimeOffset.UtcNow, PackDiagnosticKind.Stage, "Requested",
                     Stage: "Catalog", CatalogRevision: request.CatalogRevision));
             var execution = new EquipmentExecution(catalog.Load, () => new PackSession(work, Diagnostic)
-                { PackDiagnostic = entry => journal?.Add(entry) }, new KioskPayload(work),
+                { PackDiagnostic = entry => journal?.Add(entry), LoadManifests = catalog.LoadManifests }, new KioskPayload(work),
                 (selection, report, token) => Payload.Prepare(selection, work, http, report, token));
             var result = await execution.Run(request, Report, ct);
             final = result;

@@ -108,6 +108,7 @@ builder.Services.AddSingleton(new InitialSetupSessionStore(dataDir));
 builder.Services.AddSingleton(sp => new SetupReleaseStore(setupDir, sp.GetRequiredService<ILogger<SetupReleaseStore>>()));
 builder.Services.AddHostedService<SetupReleaseRetentionService>();
 builder.Services.AddSingleton(new PackCatalogStore(dataDir));
+builder.Services.AddSingleton(new PackManifestStore(dataDir, TimeProvider.System));
 builder.Services.AddSingleton(new PackDiagnosticStore(dataDir, TimeProvider.System));
 builder.Services.AddHostedService<PackDiagnosticRetention>();
 builder.Services.AddSingleton(new DeploymentStore(dataDir));
@@ -363,6 +364,9 @@ app.MapGet("/api/setup/v3/catalog", (HttpContext ctx, PackCatalogStore catalog) 
     ctx.Response.Headers.CacheControl = "no-store";
     return Results.Ok(catalog.Definition());
 }).RequireRateLimiting("initial-setup");
+
+app.MapPackManifests(ctx => SecretEquals(releasePublishKey, ctx.Request.Headers["X-Release-Publish-Key"].FirstOrDefault()),
+    !string.IsNullOrWhiteSpace(releasePublishKey));
 
 app.MapPost("/api/releases/winget-index", async (HttpContext ctx, PackCatalogStore catalog) =>
 {

@@ -18,6 +18,7 @@ public static class PackResumePolicy
             return new PackItemResult { Application = keepVerified ? app with { PinnedVersion = old!.Application.PinnedVersion } : app with { },
                 ResolveLatest = snapshot.Definition is not null && !keepVerified,
                 ResolvedChannel = keepVerified ? old!.ResolvedChannel : null,
+                ResolutionNote = keepVerified ? old!.ResolutionNote : null,
                 InstalledVersion = keepVerified ? old!.InstalledVersion : null,
                 NativeInstallSucceeded = old?.NativeInstallSucceeded == true,
                 State = keepVerified ? old!.State : resume && sameVersion ? old!.State : PackItemState.Pending,

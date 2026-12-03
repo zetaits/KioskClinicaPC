@@ -68,7 +68,11 @@ public sealed class ManifestDownloadTests
         using var http = new HttpClient(handler);
         var client = new ManifestClient(http, (_, _) => Task.CompletedTask);
         for (int app = 0; app < 10; app++)
-            await Assert.ThrowsAsync<IOException>(() => client.Validate("Vendor.App" + app, "1", "x64", "msi"));
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() => client.Validate("Vendor.App" + app, "1", "x64", "msi"));
+            var diagnostic = KioskClinicaPC.Equipment.PackDiagnosticEvent.Error("Preflight", failure, "Vendor.App" + app);
+            Assert.Equal(status, diagnostic.HttpStatus);
+        }
         Assert.Equal(3, handler.Calls);
         // A new execution must try again, even if it shares the HTTP connection pool.
         var next = new ManifestClient(http, (_, _) => Task.CompletedTask);

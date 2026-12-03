@@ -8,7 +8,7 @@ public enum PackDiagnosticOutcome { Verified, Partial, Failed, Cancelled, Interr
 public sealed record PackDiagnosticEvent(DateTimeOffset AtUtc, PackDiagnosticKind Kind, string Status,
     string? Package = null, string? Resolved = null, string? Installed = null, string? Stage = null,
     int? Attempt = null, int? HResult = null, uint? InstallerCode = null, int? HttpStatus = null,
-    long? DurationMs = null, bool? RebootRequired = null, long? CatalogRevision = null)
+    long? DurationMs = null, bool? RebootRequired = null, long? CatalogRevision = null, string? Dependency = null)
 {
     public static PackDiagnosticEvent Error(string stage, Exception error, string? package = null)
     {
@@ -46,6 +46,7 @@ public sealed record PackDiagnosticReport(PackDiagnosticRun Run, DateTimeOffset 
     public static bool Accepts(PackDiagnosticEvent? entry) => entry is not null && entry.AtUtc != default &&
         Enum.IsDefined(entry.Kind) && Token(entry.Status) && Token(entry.Package, true) &&
         Token(entry.Resolved, true) && Token(entry.Installed, true) && Token(entry.Stage, true) &&
+        Token(entry.Dependency, true) &&
         entry.Attempt is null or > 0 && entry.DurationMs is null or >= 0 &&
         entry.HttpStatus is null or (>= 100 and <= 599) && entry.CatalogRevision is null or >= 0;
 

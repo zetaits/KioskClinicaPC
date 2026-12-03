@@ -22,9 +22,14 @@ en `/aplicaciones`; son funciones independientes.
 
 ## Estado de las verificaciones
 
+La [verificación de manifiestos WinGet y del asistente 1.5.15](historico/VERIFICACION-ASISTENTE-1.5.15.md)
+recoge las pruebas locales. El despliegue, la sincronización inicial y la
+publicación y activación de la candidata están pendientes.
+
 El envío de diagnósticos del pack desde el asistente 1.5.14 se comprobó en
-local. El despliegue del servidor, la publicación y el piloto en Windows
-siguen pendientes. [Verificación de diagnósticos del pack](historico/VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md)
+local. El panel de producción incluye la página de diagnósticos y la candidata
+1.5.14 se importó el 3 de diciembre de 2026. Quedan pendientes el piloto en
+Windows y la activación. [Verificación de diagnósticos del pack](historico/VERIFICACION-DIAGNOSTICOS-PACK-2026-11-18.md)
 
 La sustitución de la ventana de renovación por la contraseña vigente del panel
 tiene una [verificación local del 15 de octubre de 2026](historico/VERIFICACION-CONTRASENA-PANEL-2026-10-15.md).

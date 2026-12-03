@@ -153,8 +153,11 @@ extraíble por diseño; la clave limitada del asistente del pack es independient
 | `GET /api/installations/{id}/download` | API key + token de trabajo | Descarga privada con soporte de rangos. |
 | `POST /api/installations/{id}/status` | API key + token de trabajo | Progreso y resultado del agente. |
 | `GET /api/setup/v3/catalog` | `X-Setup-Key` | Definición actual del pack: identificadores, orden, preselección y política de última versión compatible. |
+| `POST /api/setup/v3/manifests` | `X-Setup-Key` | Copia para los IDs seleccionados de la revisión confirmada. HTTP 409 si la revisión cambió. |
 | `GET /api/setup/v2/catalog` | `X-Setup-Key` | Proyección de versiones concretas para asistentes WinGet antiguos. |
 | `POST /api/releases/winget-index` | `X-Release-Publish-Key` | Importa el índice oficial usado para buscar aplicaciones en el panel. |
+| `GET /api/releases/winget-manifests` | `X-Release-Publish-Key` | IDs y revisión del pack, generación y estado de la última copia de manifiestos. |
+| `POST /api/releases/winget-manifests` | `X-Release-Publish-Key` | Publica atómicamente los YAML validados del commit indicado. HTTP 409 si cambió el pack o la generación. |
 | `GET /api/setup/catalog` | `X-Setup-Key` | Catálogo del Setup antiguo de binarios privados, conservado por compatibilidad. |
 | `POST /api/setup/sessions` | `X-Setup-Key` | Sesión del Setup antiguo de binarios privados. |
 | `GET /api/setup/sessions/{id}/packages/{packageId}/download` | clave + token de sesión | Descarga privada y reanudable para ese Setup antiguo. |
@@ -201,6 +204,7 @@ Bajo `DataDir` (`data/` por defecto):
 - `installers.json` + `install-jobs.json` — catálogo privado y últimos 500 trabajos de instalación remota de la flota.
 - `pack-definition-v3.json` — definición vigente del pack WinGet, independiente de las versiones resueltas en cada equipo.
 - `winget-index.json` — índice importado para buscar y añadir aplicaciones desde el panel.
+- `pack-manifests-v1.json` — última copia válida de manifiestos del pack, con commit, generación y fecha de sincronización.
 - `pack-applications.json` — proyección de compatibilidad para asistentes v2; la migración conserva `pack-applications.json.before-v3.bak`.
 - `setup-installations.json` — últimas 500 sesiones del Setup antiguo de binarios privados; no es el registro del asistente WinGet actual.
 - `maintenance-jobs.json` — últimos 500 trabajos de mantenimiento/desinstalación y su resultado.

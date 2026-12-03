@@ -101,10 +101,12 @@ Un hash distinto indica que repetir la misma descarga no resolverá el desfase;
 en ese caso se muestra el HRESULT numérico para el diagnóstico. Una instalación
 que ya haya empezado no se reintenta automáticamente.
 
-La versión resuelta queda congelada antes de instalar. Una discrepancia entre
-catálogo y manifiesto permite como máximo una actualización adicional por
-ejecución. Un fallo de red no autoriza usar un catálogo desactualizado como si
-estuviera actualizado ni seleccionar silenciosamente una versión anterior.
+La versión resuelta queda congelada antes de instalar. En el asistente 1.5.15,
+si la versión más reciente aún no tiene manifiesto vigente en la VPS, se elige
+la anterior más reciente del mismo canal que WinGet todavía ofrece y cuyo
+manifiesto acredita el instalador aplicable. El resultado muestra la versión
+elegida y el motivo. Una reanudación vuelve a resolver las aplicaciones
+pendientes con una nueva copia.
 
 La cola admite hasta cinco aplicaciones en curso. WinGet solapa hasta tres
 descargas (según la capacidad del equipo) y ejecuta una sola instalación nativa.
@@ -134,11 +136,20 @@ y HTTP. Trabaja sobre una copia: una respuesta tardía no modifica el estado
 guardado. Un timeout de consulta no crea una marca nueva de instalador nativo
 activo; las protecciones anteriores del mismo arranque se conservan.
 
-La consulta de manifiestos permite tres intentos y 45 segundos por petición.
-Respeta `Retry-After`. Un fallo compartido de transporte, timeout o HTTP 408/429/5xx
-agotado, o un `Retry-After` superior a un minuto, evita repetir esas esperas para
-las siguientes aplicaciones de esa ejecución. Los 404 e incompatibilidades son
-particulares de cada app. Una ejecución nueva vuelve a consultar el repositorio.
+Desde 1.5.15 el coordinador solicita una sola copia a `/api/setup/v3/manifests`,
+con 45 segundos de límite, para los IDs seleccionados y su revisión confirmada.
+La entrega al trabajador en el directorio protegido de la ejecución y le pasa su
+SHA-256 por el canal interno. Un cambio de revisión obliga a revisar la selección.
+Si falta un manifiesto, la copia ha caducado o falla la entrega desde la VPS, las
+aplicaciones afectadas quedan pendientes y se aplica la opción de instalación
+parcial. La versión 1.5.14 consulta los manifiestos directamente en GitHub.
+
+El informe del pack distingue una versión anterior elegida, manifiestos
+ausentes, caducados o incompatibles, y los errores HTTP de la VPS. WinGet
+`0x8A150110` indica un fallo de instalación de dependencias. Para LibreOffice
+se muestra el paquete Visual C++ Redistributable declarado para el instalador
+aplicable. Consulta el log nativo de WinGet para determinar si falló la
+descarga, la instalación o la detección de esa dependencia.
 
 Cada operación WinGet tiene un límite de 60 minutos desde su admisión, incluyendo
 la cola y la descarga. La verificación posterior tiene un límite total de dos
@@ -200,6 +211,9 @@ pendientes durante un máximo de 30 días. El servidor conserva los recibidos
 hasta 30 días, con un máximo de 250 MiB en total. El acceso de lectura requiere
 iniciar sesión en el panel. Los asistentes anteriores dejan su diagnóstico
 en los archivos locales.
+
+El informe indica la fase de comprobación previa o de instalación. El código
+de la consulta HTTP, cuando se conserva en el evento, se muestra junto a la fase.
 
 Estado y logs del trabajador: `%ProgramData%\ClinicaPC\Setup\last-run.json`,
 `kiosk-run.json` y `logs/`. Los errores de interfaz y autostart se registran en
@@ -349,7 +363,8 @@ No se aceptan URLs, comandos, rutas ni argumentos del fabricante.
    `/health/ready` debe devolver 200, `{"status":"ok"}` y los encabezados
    `X-Setup-Catalog-Version: 3`, `X-Setup-Component-Protocol: 1` y
    `X-Kiosk-Password-Provisioning: 1`.
-2. Ejecutar el workflow manual **Equipment Setup** desde ese commit, con una versión
+2. Confirmar una [sincronización vigente para todo el pack](PACK-WINGET.md#sincronización-de-manifiestos).
+   Ejecutar el workflow manual **Equipment Setup** desde ese commit, con una versión
    nueva del asistente. `kiosk_version` vacío usa la versión del proyecto. El
    entorno `production` aporta `KIOSK_SERVER_API_KEY`, `KIOSK_INITIAL_SETUP_KEY` y
    `KIOSK_RELEASE_PUBLISH_KEY`; la clave de Setup debe coincidir con

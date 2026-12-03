@@ -31,6 +31,7 @@ public sealed class PackItemResult
     public required PackApplication Application { get; set; }
     public bool ResolveLatest { get; set; }
     public string? ResolvedChannel { get; set; }
+    public string? ResolutionNote { get; set; }
     public string? InstalledVersion { get; set; }
     public PackItemState State { get; set; }
     public PackItemPhase? Phase { get; set; }

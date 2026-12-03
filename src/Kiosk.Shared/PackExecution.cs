@@ -312,6 +312,7 @@ public static class PackExecution
         target.Application = source.Application;
         target.ResolveLatest = source.ResolveLatest;
         target.ResolvedChannel = source.ResolvedChannel;
+        target.ResolutionNote = source.ResolutionNote;
         target.InstalledVersion = source.InstalledVersion;
         target.State = source.State;
         target.Phase = source.Phase;

@@ -40,9 +40,13 @@ silencioso y para todo el equipo. Se rechazan instaladores por usuario,
 MSStore, MSIX, portable, autenticación interactiva y ámbitos/versiones instaladas
 desconocidos. No se infieren argumentos ejecutando EXE arbitrarios.
 
-Una versión igual o superior ya instalada para todo el equipo se omite. Un fallo
-de red no autoriza descender silenciosamente a versiones antiguas. La instalación
-parcial no permite continuar con un instalador activo o de resultado incierto.
+Una versión igual o superior ya instalada para todo el equipo se conserva. Desde
+el asistente 1.5.15, si la última versión de WinGet todavía no tiene un manifiesto
+vigente y compatible en la VPS, se elige la versión anterior más reciente del
+mismo canal que cumpla ambas condiciones. El resultado muestra la versión y el
+motivo. Un fallo de la VPS o la falta de una copia utilizable deja las aplicaciones
+afectadas pendientes. La instalación parcial requiere autorización del usuario.
+Un instalador activo o de resultado incierto detiene la cola.
 Si la URL sin versión del MSI empresarial de Chrome se adelanta al manifiesto y WinGet
 detecta un hash distinto, el asistente usa la descarga oficial firmada y comprueba
 identidad y versión antes de instalar. Las demás aplicaciones siguen la política
@@ -82,6 +86,26 @@ los errores transitorios. Autenticación, incompatibilidad COM y cancelación
 detienen la exportación. Rechaza más del 1% o 100 fallos de lectura y exige al
 menos 1000 entradas válidas, 100 elegibles y ausencia de IDs duplicados.
 
+## Sincronización de manifiestos
+
+El workflow **WinGet pack manifests** se ejecuta cada hora en Linux y se puede
+lanzar con **Run workflow**. Lee los IDs del pack en la VPS con
+`X-Release-Publish-Key`, extrae los YAML de instalador de un commit concreto de
+`microsoft/winget-pkgs` e importa todas las versiones encontradas para esos IDs.
+WinGet descarga los instaladores y dependencias desde los orígenes oficiales.
+
+En **Aplicaciones** se muestra la fecha UTC de la última sincronización correcta
+y se identifica cada aplicación pendiente de su primera copia. A las 3 horas
+aparece un aviso. A las 72 horas la copia caduca. Una sincronización correcta
+renueva su vigencia incluso si el commit sigue siendo el mismo. Un fallo de
+GitHub o una importación inválida conserva la copia publicada. Ante un cambio
+de revisión o una importación concurrente, el workflow relee el pack y reintenta
+una vez.
+
+Para el primer despliegue, actualiza la VPS, comprueba `/health/ready`, lanza el
+workflow manualmente y revisa que **Aplicaciones** muestre una sincronización
+reciente y cubra todo el pack. Después publica la candidata privada del asistente.
+
 Para distribuir el asistente, seguir únicamente el
 [procedimiento de publicación](ASISTENTE-EQUIPOS.md#publicación-activación-y-recuperación).
 Actualizar la VPS no reconstruye ni activa su descarga.
@@ -89,7 +113,9 @@ Actualizar la VPS no reconstruye ni activa su descarga.
 ## Persistencia y compatibilidad
 
 En `DataDir`, `pack-definition-v3.json` conserva identificadores, orden, selección y
-revisión. `winget-index.json` guarda el índice del panel. `pack-applications.json`
+revisión. `winget-index.json` guarda el índice del panel. `pack-manifests-v1.json`
+guarda la última importación válida de manifiestos con el commit y su fecha UTC.
+`pack-applications.json`
 es una proyección con versiones concretas para los asistentes v2 antiguos.
 
 La migración conserva IDs, orden y selección y crea

@@ -44,6 +44,14 @@ public sealed class PackCatalogStore
     }
     public PackCatalog Snapshot() { lock (_gate) return new(_pack.Revision, [.. _pack.Applications.OrderBy(x => x.Order).ThenBy(x => x.DisplayName)]); }
     public PackDefinition Definition() { lock (_gate) return new(_definition.Revision, [.. _definition.Applications.OrderBy(x => x.Order).ThenBy(x => x.DisplayName)]); }
+    internal T AtRevision<T>(long revision, Func<PackDefinition, T> action)
+    {
+        lock (_gate)
+        {
+            if (_definition.Revision != revision) throw new KioskClinicaPC.Equipment.SelectionChangedException();
+            return action(_definition);
+        }
+    }
     public DateTime IndexUpdatedAtUtc { get { lock (_gate) return _index.GeneratedAtUtc; } }
     public IReadOnlyList<WingetIndexEntry> Search(string query)
     {

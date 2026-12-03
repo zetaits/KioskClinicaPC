@@ -1,11 +1,13 @@
 using System.IO;
 using System.Text.RegularExpressions;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 using YamlDotNet.RepresentationModel;
 
 namespace Kiosk.SetupHelper;
 
 /// <summary>WinGet's API doesn't expose InstallModes. Validate the official manifest, not guessed EXE flags.</summary>
-internal static class ManifestPolicy
+public static class ManifestPolicy
 {
     public static string RelativeDirectory(string id, string version)
     {
@@ -13,10 +15,34 @@ internal static class ManifestPolicy
             throw new InvalidDataException("Identificador o versión no válido.");
         return "manifests/" + char.ToLowerInvariant(id[0]) + "/" + id.Replace('.', '/') + "/" + version;
     }
+    private static YamlMappingNode? Parse(string yaml)
+    {
+        var parser = new Parser(new StringReader(yaml));
+        int depth = 0;
+        while (parser.MoveNext())
+        {
+            if (parser.Current is AnchorAlias) return null;
+            if (parser.Current is MappingStart or SequenceStart && ++depth > 32) return null;
+            if (parser.Current is MappingEnd or SequenceEnd) depth--;
+        }
+        var stream = new YamlStream();
+        stream.Load(new StringReader(yaml));
+        return stream.Documents.Count == 1 ? stream.Documents[0].RootNode as YamlMappingNode : null;
+    }
+
+    public static bool MatchesIdentity(string yaml, string id, string version)
+    {
+        var root = Parse(yaml);
+        return root is not null && Scalar(root, "PackageIdentifier").Equals(id, StringComparison.OrdinalIgnoreCase) &&
+            Scalar(root, "PackageVersion") == version && Scalar(root, "ManifestType") is "installer" or "singleton" &&
+            Node(root, "Installers") is YamlSequenceNode { Children.Count: > 0 } installers &&
+            installers.Children.All(node => node is YamlMappingNode);
+    }
+
     public static bool SupportsSilentMachine(string yaml, string? architecture = null, string? installerType = null)
     {
-        var stream = new YamlStream(); stream.Load(new StringReader(yaml));
-        if (stream.Documents.Count != 1 || stream.Documents[0].RootNode is not YamlMappingNode root) return false;
+        var root = Parse(yaml);
+        if (root is null) return false;
         var installers = Node(root, "Installers") as YamlSequenceNode;
         IEnumerable<YamlMappingNode> candidates = installers == null ? [root] : installers.Children.OfType<YamlMappingNode>();
         var applicable = candidates.Where(installer =>
@@ -43,6 +69,28 @@ internal static class ManifestPolicy
             return Field("InstallerSwitches") is YamlMappingNode switches && Node(switches, "Silent") is YamlScalarNode { Value.Length: > 0 };
         });
     }
+    public static string? VisualCppDependency(string yaml, string architecture, string installerType)
+    {
+        var root = Parse(yaml);
+        if (root is null || Node(root, "Installers") is not YamlSequenceNode installers) return null;
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var installer in installers.Children.OfType<YamlMappingNode>())
+        {
+            string Value(string key) => ((Node(installer, key) ?? Node(root, key)) as YamlScalarNode)?.Value ?? "";
+            string type = Value("NestedInstallerType");
+            if (type == "") type = Value("InstallerType");
+            if (Value("Scope") != "machine" || Value("Architecture") != architecture || type != installerType) continue;
+            var dependencies = (Node(installer, "Dependencies") ?? Node(root, "Dependencies")) as YamlMappingNode;
+            if (dependencies is null || Node(dependencies, "PackageDependencies") is not YamlSequenceNode packages) continue;
+            foreach (var package in packages.Children.OfType<YamlMappingNode>())
+            {
+                string id = Scalar(package, "PackageIdentifier");
+                if (Regex.IsMatch(id, @"\AMicrosoft\.VCRedist\.[A-Za-z0-9.+-]{1,60}\z")) ids.Add(id);
+            }
+        }
+        return ids.Count == 1 ? ids.Single() : null;
+    }
+    private static string Scalar(YamlMappingNode map, string key) => (Node(map, key) as YamlScalarNode)?.Value ?? "";
     private static YamlNode? Node(YamlMappingNode map, string key) => map.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
     public static bool ValidateLocal(string repository, string id, string version)
     {

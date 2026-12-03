@@ -27,6 +27,12 @@ public sealed class PackDiagnosticJournalTests : IDisposable
         {
             journal.Add(new(DateTimeOffset.UtcNow, PackDiagnosticKind.NativeResult, "DownloadError", "Google.Chrome",
                 Attempt: 1, HResult: unchecked((int)0x8A150011)));
+            if (outcome == PackDiagnosticOutcome.Partial)
+            {
+                journal.Add(new(DateTimeOffset.UtcNow, PackDiagnosticKind.Package, "PreviousVersionSelected", "Vendor.App", "1.9", Stage: "ManifestMissing"));
+                journal.Add(new(DateTimeOffset.UtcNow, PackDiagnosticKind.NativeResult, "DependencyFailed", "TheDocumentFoundation.LibreOffice",
+                    HResult: unchecked((int)0x8A150110), Dependency: "Microsoft.VCRedist.2015+.x64"));
+            }
             ready = journal.Finish(new EquipmentEvent("result", "raw message contains a secret", ExitCode: exitCode), cancelled);
         }
         Assert.NotNull(ready);
@@ -43,7 +49,14 @@ public sealed class PackDiagnosticJournalTests : IDisposable
             var report = JsonSerializer.Deserialize<PackDiagnosticReport>(json, PackDiagnosticReport.Json)!;
             Assert.Equal(outcome, report.Outcome);
             Assert.Equal(exitCode, report.ExitCode);
-            Assert.Equal(unchecked((int)0x8A150011), Assert.Single(report.Events).HResult);
+            Assert.Equal(unchecked((int)0x8A150011), report.Events[0].HResult);
+            if (outcome == PackDiagnosticOutcome.Partial)
+            {
+                Assert.Equal("1.9", report.Events[1].Resolved);
+                Assert.Equal("ManifestMissing", report.Events[1].Stage);
+                Assert.Equal("Microsoft.VCRedist.2015+.x64", report.Events[2].Dependency);
+            }
+            else Assert.Single(report.Events);
             return new(HttpStatusCode.NoContent);
         }));
         await PackDiagnosticJournal.SendPending(_directory, ready, Configuration, online);

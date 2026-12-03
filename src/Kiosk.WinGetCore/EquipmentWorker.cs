@@ -51,6 +51,7 @@ internal static class EquipmentWorker
             });
             var timings = new SetupTimingLog(Path.Combine(logs, "timings.jsonl"), EmitDiagnostic);
             var engine = await Bootstrap.CreateEngine(message => Emit(new("phase", message)), cancel.Token, timings);
+            engine.ManifestEvidence = PackManifestEvidence.Load(start, Directory.GetCurrentDirectory());
             if (start.Snapshot.Definition is not null)
             {
                 Emit(new("phase", "Actualizando el catÃ¡logo oficial WinGet y resolviendo versiones compatiblesâ€¦"));

@@ -22,13 +22,33 @@ public sealed class CatalogException(CatalogFailure failure, string message) : E
 public sealed class EquipmentCatalogClient(HttpClient http, EquipmentConfiguration configuration,
     Func<TimeSpan, CancellationToken, Task>? delay = null)
 {
-    public async Task<PackCatalog> Load(CancellationToken ct)
+    private Uri Server()
     {
-        ct.ThrowIfCancellationRequested();
         if (!Uri.TryCreate(configuration.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute, out var server) ||
             (server.Scheme != "https" && !(server.Scheme == "http" && server.IsLoopback)) || !string.IsNullOrEmpty(server.UserInfo) ||
             !string.IsNullOrEmpty(server.Query) || !string.IsNullOrEmpty(server.Fragment) || string.IsNullOrWhiteSpace(configuration.SetupKey))
             throw new CatalogException(CatalogFailure.Unconfigured, "Este asistente no tiene un servidor de aprovisionamiento configurado.");
+        return server;
+    }
+
+    public async Task<byte[]> LoadManifests(PackCatalog snapshot, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Server(), "api/setup/v3/manifests"));
+        request.Headers.Add("X-Setup-Key", configuration.SetupKey);
+        request.Content = JsonContent.Create(new PackManifestRequest(snapshot.Revision, snapshot.Applications.Select(x => x.Id).ToList()));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Conflict) throw new SelectionChangedException();
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(PackManifestLimits.MaximumBytes, timeout.Token);
+        return await response.Content.ReadAsByteArrayAsync(timeout.Token);
+    }
+
+    public async Task<PackCatalog> Load(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var server = Server();
         for (int attempt = 0; ; attempt++)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

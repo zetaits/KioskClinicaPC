@@ -11,13 +11,13 @@ internal sealed class ManifestClient(HttpClient http,
 {
     private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private string? _unavailable;
+    private (string Reason, HttpRequestException? Cause)? _unavailable;
 
     public async Task Validate(string id, string version, string architecture, string type, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         string directory = ManifestPolicy.RelativeDirectory(id, version);
-        if (_unavailable is not null) throw new IOException(_unavailable);
+        if (_unavailable is { } unavailable) throw new IOException(unavailable.Reason, unavailable.Cause);
         foreach (string name in new[] { id + ".installer.yaml", id + ".yaml" })
         {
             string url = "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/" +
@@ -36,10 +36,10 @@ internal sealed class ManifestClient(HttpClient http,
                         string reason = response.StatusCode == HttpStatusCode.TooManyRequests
                             ? "GitHub ha limitado temporalmente la consulta del manifiesto oficial (HTTP 429). Reintenta el pack más tarde."
                             : $"El repositorio de manifiestos oficiales no está disponible temporalmente (HTTP {(int)response.StatusCode}). Reintenta el pack más tarde.";
-                        if (attempt == 2) throw Unavailable(reason);
                         var retry = response.Headers.RetryAfter;
                         var wait = retry?.Delta ?? (retry?.Date is { } date ? date - _clock.GetUtcNow() : TimeSpan.FromSeconds(5 * (attempt + 1)));
-                        if (wait > TimeSpan.FromMinutes(1)) throw Unavailable(reason);
+                        if (attempt == 2 || wait > TimeSpan.FromMinutes(1))
+                            throw Unavailable(reason, new HttpRequestException(reason, null, response.StatusCode));
                         await _delay(wait > TimeSpan.Zero ? wait : TimeSpan.Zero, ct);
                         continue;
                     }
@@ -49,7 +49,7 @@ internal sealed class ManifestClient(HttpClient http,
                 catch (HttpRequestException ex) when (ex.StatusCode is null || Transient(ex.StatusCode.Value))
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (attempt == 2) throw Unavailable("No se pudo contactar con el repositorio de manifiestos oficiales después de tres intentos. Reintenta el pack más tarde.");
+                    if (attempt == 2) throw Unavailable("No se pudo contactar con el repositorio de manifiestos oficiales después de tres intentos. Reintenta el pack más tarde.", ex);
                     await _delay(TimeSpan.FromSeconds(attempt + 1), ct);
                     continue;
                 }
@@ -68,10 +68,10 @@ internal sealed class ManifestClient(HttpClient http,
         throw new CatalogDriftException("El manifiesto oficial de esta versión ya no está disponible.");
     }
 
-    private IOException Unavailable(string reason)
+    private IOException Unavailable(string reason, HttpRequestException? cause = null)
     {
-        _unavailable = reason;
-        return new IOException(reason);
+        _unavailable = (reason, cause);
+        return new IOException(reason, cause);
     }
     private static bool Transient(HttpStatusCode status) => status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)status >= 500;
 }
