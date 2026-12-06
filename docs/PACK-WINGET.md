@@ -92,6 +92,9 @@ El workflow **WinGet pack manifests** se ejecuta cada hora en Linux y se puede
 lanzar con **Run workflow**. Lee los IDs del pack en la VPS con
 `X-Release-Publish-Key`, extrae los YAML de instalador de un commit concreto de
 `microsoft/winget-pkgs` e importa todas las versiones encontradas para esos IDs.
+En una VPS que admite requisitos, el workflow incluye también los manifiestos
+de dependencias directas e indirectas desde la primera importación. Una VPS con
+una copia que ya incluye requisitos rechaza los envíos que los omiten.
 WinGet descarga los instaladores y dependencias desde los orígenes oficiales.
 
 En **Aplicaciones** se muestra la fecha UTC de la última sincronización correcta
@@ -101,6 +104,10 @@ renueva su vigencia incluso si el commit sigue siendo el mismo. Un fallo de
 GitHub o una importación inválida conserva la copia publicada. Ante un cambio
 de revisión o una importación concurrente, el workflow relee el pack y reintenta
 una vez.
+Si una ejecución falla, revisa el paso **Synchronize pack manifests**. El log
+indica la revisión del pack, el commit de WinGet y si el envío incluye requisitos.
+Un HTTP 400 indica que la VPS rechazó la importación. Comprueba que la ejecución
+usa el workflow y el script actualizados de `master`.
 
 Para el primer despliegue, actualiza la VPS, comprueba `/health/ready`, lanza el
 workflow manualmente y revisa que **Aplicaciones** muestre una sincronización
